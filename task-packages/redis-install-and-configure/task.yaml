@@ -1,0 +1,123 @@
+apiVersion: simulator.dev/v1alpha1
+kind: Task
+metadata:
+  id: redis-install-and-configure
+  version: 1.0.0
+  title: 安装并配置 Redis
+  description: 在 Linux 环境中安装 Redis、启用 AOF 并验证读写。
+  tags: [linux, redis, middleware]
+  difficulty: beginner
+  estimatedDuration: 30m
+learning:
+  objectives:
+    - 理解 Redis 服务端与客户端的关系
+    - 能够验证配置是否在运行时生效
+  prerequisites:
+    tasks: [linux-package-management]
+    knowledge: [Linux 文件、进程和端口基础]
+environment:
+  sandbox:
+    image: simulator/java-dev:21
+    cpu: "1"
+    memory: 1Gi
+    disk: 5Gi
+    pids: 128
+    timeout: 45m
+  workspace:
+    template: workspace/starter
+    path: /workspace
+  network:
+    outbound: restricted
+    allowDomains: [deb.debian.org, security.debian.org]
+  variables:
+    REDIS_PORT: "6379"
+observability:
+  enabled: true
+  serviceName: redis-lab
+  visibility: student
+  logs:
+    capture: [stdout, stderr]
+    minLevel: INFO
+    maxBytesPerMinute: 1MiB
+  traces:
+    enabled: true
+    exporter: platform
+    sampleRate: 1.0
+    autoInstrument:
+      java: true
+  dashboards:
+    - dashboards/redis-overview.json
+steps:
+  - id: install-redis
+    title: 安装 Redis
+    objective: redis-server 与 redis-cli 命令可用
+    instructions: 使用系统包管理器安装 Redis，并确认客户端可用。
+    completion:
+      all:
+        - check:
+            id: redis-server-installed
+            type: command.exists
+            checkerVersion: 1
+            params: { command: redis-server }
+        - check:
+            id: redis-cli-installed
+            type: command.exists
+            checkerVersion: 1
+            params: { command: redis-cli }
+    hints:
+      - id: package-manager
+        when: { failedAttemptsGte: 2 }
+        level: conceptual
+        content: 先确认系统使用的包管理器。
+  - id: configure-aof
+    title: 启用 AOF
+    objective: Redis 运行配置 appendonly 为 yes
+    dependsOn: [install-redis]
+    instructions: 修改正确的配置文件并使运行中的 Redis 加载该配置。
+    completion:
+      all:
+        - check:
+            id: redis-running
+            type: redis.command
+            checkerVersion: 1
+            timeout: 3s
+            params:
+              address: 127.0.0.1:6379
+              command: [PING]
+            assertion: { equals: "PONG" }
+        - check:
+            id: redis-aof
+            type: redis.config
+            checkerVersion: 1
+            params:
+              address: 127.0.0.1:6379
+              key: appendonly
+            assertion: { equals: "yes" }
+completion:
+  requiredSteps: [install-redis, configure-aof]
+  finalChecks:
+    - id: final-health
+      type: redis.command
+      checkerVersion: 1
+      params:
+        address: 127.0.0.1:6379
+        command: [PING]
+      assertion: { equals: "PONG" }
+assistance:
+  agent:
+    enabled: true
+    mode: guided
+    triggers:
+      - { type: user-request }
+      - { type: failed-attempts, threshold: 3 }
+    permissions:
+      read: [task-definition, current-step, check-results,
+             terminal-history:recent, files:/etc/redis/redis.conf]
+      deny: [reference-answer, platform-internals, secrets]
+    behavior:
+      strategy: progressive-hints
+      mayExecuteCommands: false
+      revealAnswerAfterAttempts: 6
+lifecycle:
+  reset: { mode: task, preserveTerminalHistory: true }
+  cleanup: { onTimeout: destroy, onCompletion: retain, retainDuration: 15m }

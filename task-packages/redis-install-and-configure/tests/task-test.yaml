@@ -1,0 +1,23 @@
+apiVersion: simulator.dev/v1alpha1
+kind: TaskTestSuite
+task: redis-install-and-configure
+cases:
+  - id: initial-state-must-fail
+    fixture: fixtures/initial
+    expect:
+      taskStatus: RUNNING
+      failedChecks: [redis-server-installed]
+  - id: correct-solution
+    fixture: fixtures/expected
+    expect:
+      taskStatus: COMPLETED
+  - id: config-not-reloaded
+    setup:
+      actions:
+        - file.replace:
+            path: /etc/redis/redis.conf
+            find: "appendonly no"
+            replace: "appendonly yes"
+    expect:
+      failedChecks: [redis-aof]
+      diagnosticCodes: [REDIS_RUNTIME_CONFIG_MISMATCH]

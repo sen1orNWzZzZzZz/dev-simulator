@@ -1,0 +1,390 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://simulator.dev/schemas/task-v1alpha1.json",
+  "title": "Dev Simulator Task",
+  "description": "Task YAML schema for simulator.dev/v1alpha1, kind Task. Declarative course task source; contains no student runtime state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "learning", "environment", "steps", "completion"],
+  "properties": {
+    "apiVersion": { "const": "simulator.dev/v1alpha1" },
+    "kind": { "const": "Task" },
+
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "title"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Lower kebab-case, globally stable; immutable after publish."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+          "description": "SemVer; published versions are unique and cannot be overwritten."
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "description": "Markdown; describes scenario and outcome, must not leak reference answers." },
+        "tags": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }, "uniqueItems": true },
+        "difficulty": { "enum": ["beginner", "intermediate", "advanced"] },
+        "estimatedDuration": { "type": "string", "pattern": "^\\d+[mhd]$", "description": "ISO-8601 shorthand, e.g. 30m, 1h." }
+      }
+    },
+
+    "learning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["objectives"],
+      "properties": {
+        "objectives": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "prerequisites": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tasks": { "type": "array", "items": { "type": "string" } },
+            "knowledge": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandbox"],
+      "properties": {
+        "sandbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["image"],
+          "properties": {
+            "image": { "type": "string", "minLength": 1, "description": "Image catalog id or trusted reference; digest pinned at publish." },
+            "cpu": { "type": "string", "pattern": "^\\d+(\\.\\d+)?$" },
+            "memory": { "type": "string", "pattern": "^\\d+(Mi|Gi|MiB|GiB)$" },
+            "disk": { "type": "string", "pattern": "^\\d+(Mi|Gi|MiB|GiB)$" },
+            "pids": { "type": "integer", "minimum": 16, "maximum": 4096 },
+            "timeout": { "type": "string", "pattern": "^\\d+[mhd]$", "description": "Default instance lease." }
+          }
+        },
+        "workspace": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "template": { "type": "string", "description": "Starter directory or asset reference within the task package." },
+            "path": { "type": "string", "pattern": "^/[a-zA-Z0-9._/-]+$", "description": "In-container workdir; absolute path whitelist only." }
+          }
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "image"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+              "image": { "type": "string" },
+              "env": { "type": "object", "additionalProperties": { "type": "string" } },
+              "ports": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "outbound": { "enum": ["none", "restricted", "open"], "description": "MVP recommends none or restricted." },
+            "allowDomains": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+          }
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Non-secret variables only; secrets must use secretRefs."
+        }
+      }
+    },
+
+    "observability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "serviceName": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "visibility": { "enum": ["student", "instructor", "platform"] },
+        "logs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "capture": { "type": "array", "items": { "enum": ["stdout", "stderr", "otlp"] }, "uniqueItems": true, "minItems": 1 },
+            "minLevel": { "enum": ["DEBUG", "INFO", "WARN", "ERROR"] },
+            "maxBytesPerMinute": { "type": "string", "pattern": "^\\d+(KiB|MiB|KB|MB)$" }
+          }
+        },
+        "traces": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "exporter": { "enum": ["platform"] },
+            "sampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "autoInstrument": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "java": { "type": "boolean" } }
+            }
+          }
+        },
+        "dashboards": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/step" }
+    },
+
+    "completion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requiredSteps"],
+      "properties": {
+        "requiredSteps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "uniqueItems": true,
+          "description": "Must reference non-optional step ids (enforced by semantic validation)."
+        },
+        "finalChecks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/check" }
+        }
+      }
+    },
+
+    "assistance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "mode": { "enum": ["guided", "free"] },
+            "triggers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type"],
+                "properties": {
+                  "type": { "enum": ["user-request", "failed-attempts", "inactive", "diagnostic-code"] },
+                  "threshold": { "type": "integer", "minimum": 1 }
+                }
+              }
+            },
+            "permissions": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "read": { "type": "array", "items": { "type": "string" } },
+                "deny": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "behavior": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strategy": { "enum": ["progressive-hints", "direct"] },
+                "mayExecuteCommands": { "type": "boolean", "default": false },
+                "revealAnswerAfterAttempts": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reset": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["step", "task"] },
+            "preserveTerminalHistory": { "type": "boolean" }
+          }
+        },
+        "cleanup": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "onTimeout": { "enum": ["stop", "destroy"] },
+            "onCompletion": { "enum": ["retain", "destroy"] },
+            "retainDuration": { "type": "string", "pattern": "^\\d+[mhd]$" }
+          }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "objective", "instructions", "completion"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "objective": { "type": "string", "minLength": 1, "description": "Observable end state, not merely a command to run." },
+        "instructions": { "type": "string", "minLength": 1, "description": "Markdown." },
+        "dependsOn": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "optional": { "type": "boolean", "default": false },
+        "order": { "type": "integer", "minimum": 0 },
+        "completion": { "$ref": "#/$defs/condition" },
+        "feedback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "onSuccess": { "type": "string" },
+            "onFailure": { "type": "string" }
+          }
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "level", "content"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+              "when": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "failedAttemptsGte": { "type": "integer", "minimum": 1 },
+                  "afterSeconds": { "type": "integer", "minimum": 1 }
+                }
+              },
+              "level": { "enum": ["conceptual", "diagnostic", "operational", "solution"] },
+              "content": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "permissions": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "read": { "type": "array", "items": { "type": "string" } },
+                "deny": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "condition": {
+      "description": "Condition tree: all / any / not / check. No arbitrary expressions.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "all": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/condition" } },
+        "any": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/condition" } },
+        "not": { "$ref": "#/$defs/condition" },
+        "check": { "$ref": "#/$defs/check" }
+      }
+    },
+
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z0-9]+)+$",
+          "description": "Registered checker type, e.g. redis.config. Existence enforced by semantic validation."
+        },
+        "checkerVersion": { "type": "integer", "minimum": 1, "default": 1 },
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "enum": ["manual", "interval", "event", "system"] },
+            "intervalSeconds": { "type": "integer", "minimum": 5 }
+          }
+        },
+        "timeout": { "type": "string", "pattern": "^\\d+(ms|s|m)$" },
+        "failurePolicy": { "enum": ["fail", "error"], "description": "fail: unmet target counts as student FAIL; error: treat infra problems distinctly." },
+        "params": { "type": "object" },
+        "assertion": { "$ref": "#/$defs/assertion" },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "capture": { "type": "array", "items": { "type": "string" } },
+            "maxBytes": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+
+    "assertion": {
+      "description": "Restricted assertion AST. Exactly one operator per node.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "equals": {},
+        "contains": {},
+        "matches": { "type": "string", "maxLength": 512, "description": "Safe regex; length/time limited." },
+        "greaterThan": { "type": "number" },
+        "between": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min", "max"],
+          "properties": {
+            "min": { "type": "number" },
+            "max": { "type": "number" }
+          }
+        },
+        "jsonPath": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {
+            "path": { "type": "string", "pattern": "^\\$[.\\[\\]\\w'-]*$" },
+            "equals": {},
+            "contains": {}
+          }
+        },
+        "rows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": { "type": "integer", "minimum": 0 },
+            "max": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

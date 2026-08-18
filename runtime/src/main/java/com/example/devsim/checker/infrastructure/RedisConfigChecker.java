@@ -1,0 +1,59 @@
+package com.example.devsim.checker.infrastructure;
+
+import com.example.devsim.checker.domain.CheckContext;
+import com.example.devsim.checker.domain.CheckResult;
+import com.example.devsim.checker.domain.Checker;
+import com.example.devsim.sandbox.domain.SandboxExecutor.ExecResult;
+import com.example.devsim.sandbox.domain.SandboxExecutor.SandboxException;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+
+/** redis.config — reads one runtime config key via CONFIG GET. */
+@Component
+public class RedisConfigChecker extends AbstractExecChecker implements Checker<RedisConfigChecker.Params> {
+
+    @JsonIgnoreProperties(ignoreUnknown = false)
+    public record Params(String address, String key) {
+    }
+
+    @Override
+    public String type() {
+        return "redis.config";
+    }
+
+    @Override
+    public int apiVersion() {
+        return 1;
+    }
+
+    @Override
+    public Class<Params> parameterType() {
+        return Params.class;
+    }
+
+    @Override
+    public CheckResult execute(CheckContext ctx, Params p) {
+        String key = safeToken(p.key(), "key");
+        List<String> argv = RedisCommandChecker.redisCliArgv(new RedisCommandChecker.Params(p.address(), List.of("CONFIG", "GET", key)));
+        try {
+            ExecResult r = ctx.sandbox().exec(argv, ctx.timeout(), ctx.maxOutputBytes());
+            String out = r.stdout().trim();
+            if (r.exitCode() != 0) {
+                return CheckResult.error("redis-cli exited " + r.exitCode() + ": " + abbreviate(
+                        (r.stderr().isBlank() ? out : r.stderr().trim())), List.of());
+            }
+            // --no-raw CONFIG GET prints "key\nvalue"; tolerate both forms.
+            String[] lines = out.split("\\R");
+            String actual = lines.length >= 2 ? lines[lines.length - 1].trim() : out;
+            return CheckResult.passed("CONFIG GET " + key + " = " + actual, actual)
+                    .withEvidence(List.of(new com.example.devsim.checker.domain.Evidence(
+                            "config", "Redis runtime config " + key,
+                            java.util.Map.of("key", key, "value", actual),
+                            com.example.devsim.checker.domain.Evidence.Sensitivity.PUBLIC, false)));
+        } catch (SandboxException e) {
+            return CheckResult.error("Sandbox exec failed: " + e.getMessage(), List.of());
+        }
+    }
+}

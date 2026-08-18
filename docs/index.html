@@ -1,0 +1,1002 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dev Simulator Runtime · 前端交互设计稿</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0d0d0d; --panel:#111111; --panel2:#161616; --border:#222222;
+  --text:#cccccc; --muted:#666666; --faint:#3a3a3a; --white:#f2f2f2;
+  --accent:#5eead4; --accent-dim:#5eead422;
+  --pass:#4ade80; --fail:#fbbf24; --error:#a78bfa; --timeout:#fb923c;
+  --blocked:#f87171; --info:#7dd3fc;
+  --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,'PingFang SC','Microsoft YaHei',monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:12px;line-height:1.65;
+  font-feature-settings:"liga" 1,"calt" 1;overflow:hidden;overscroll-behavior:none}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12)}
+::-webkit-scrollbar-track{background:transparent}
+button{font-family:var(--mono);cursor:pointer}
+a{color:var(--accent);text-decoration:none}
+
+/* ============ 通用 ============ */
+.badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid var(--border);
+  font-size:10px;letter-spacing:.08em;color:var(--muted);white-space:nowrap}
+.badge .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.badge.b-run{color:var(--pass);border-color:#4ade8044}
+.badge.b-prov{color:var(--info);border-color:#7dd3fc44}
+.badge.b-blocked{color:var(--blocked);border-color:#f8717144}
+.badge.b-done{color:var(--accent);border-color:#5eead444}
+.btn{background:transparent;border:1px solid var(--border);color:var(--text);padding:6px 14px;
+  font-size:11px;letter-spacing:.1em;transition:all .15s;text-transform:uppercase}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#0d0d0d;font-weight:700}
+.btn.primary:hover{background:#8ff5e2;color:#0d0d0d}
+.btn.danger:hover{border-color:var(--blocked);color:var(--blocked)}
+.btn:disabled{opacity:.35;cursor:not-allowed;pointer-events:none}
+.toast-wrap{position:fixed;top:56px;right:16px;z-index:900;display:flex;flex-direction:column;gap:8px}
+.toast{background:var(--panel2);border:1px solid var(--border);border-left:2px solid var(--accent);
+  padding:10px 14px;font-size:11px;min-width:260px;max-width:340px;
+  animation:toastIn .3s cubic-bezier(.4,0,.2,1)}
+.toast.warn{border-left-color:var(--fail)}
+.toast.err{border-left-color:var(--blocked)}
+.toast small{display:block;color:var(--muted);margin-top:2px}
+@keyframes toastIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:none}}
+.toast.out{opacity:0;transform:translateX(20px);transition:all .3s}
+
+/* ============ 目录页 ============ */
+#screen-catalog{position:fixed;inset:0;overflow-y:auto;background:var(--bg);z-index:100;transition:opacity .5s}
+#screen-catalog.hide{opacity:0;pointer-events:none}
+.cat-header{display:flex;justify-content:space-between;align-items:center;padding:0 32px;height:56px;
+  border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);z-index:5}
+.logo{display:flex;align-items:center;gap:10px;color:var(--white);font-weight:700;letter-spacing:.05em;font-size:13px}
+.logo .sq{width:14px;height:14px;background:var(--accent)}
+.logo small{color:var(--muted);font-weight:400}
+.env-tag{color:var(--muted);font-size:10px;letter-spacing:.08em}
+.env-tag b{color:var(--info);font-weight:500}
+.cat-hero{padding:72px 32px 48px;border-bottom:1px solid var(--border)}
+.cat-hero .kicker{color:var(--accent);font-size:10px;letter-spacing:.3em;margin-bottom:16px}
+.mask-line{overflow:hidden}
+.mask-line h1{font-size:44px;line-height:1.15;color:var(--white);font-weight:700;
+  transform:translateY(110%);animation:lineUp .8s cubic-bezier(.2,.7,.2,1) forwards}
+.mask-line:nth-child(3) h1{animation-delay:.12s}
+.mask-line:nth-child(4) h1{animation-delay:.24s}
+@keyframes lineUp{to{transform:none}}
+.cat-hero p{color:var(--muted);margin-top:20px;max-width:520px;opacity:0;animation:fadeIn .6s .5s forwards}
+@keyframes fadeIn{to{opacity:1}}
+.filters{display:flex;gap:8px;padding:16px 32px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.chip{border:1px solid var(--border);padding:4px 12px;color:var(--muted);font-size:11px;background:transparent;transition:all .15s}
+.chip:hover{color:var(--text);border-color:var(--faint)}
+.chip.on{color:var(--accent);border-color:var(--accent)}
+.task-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));}
+.task-card{border-right:1px solid var(--border);border-bottom:1px solid var(--border);padding:28px;
+  position:relative;transition:background .2s;min-height:230px;display:flex;flex-direction:column}
+.task-card:hover{background:var(--panel)}
+.task-card .ver{color:var(--faint);font-size:10px;position:absolute;top:28px;right:28px}
+.task-card h3{color:var(--white);font-size:15px;margin:10px 0 8px}
+.task-card .desc{color:var(--muted);flex:1}
+.task-meta{display:flex;gap:14px;color:var(--faint);font-size:10px;margin:16px 0;letter-spacing:.05em}
+.task-meta span b{color:var(--muted);font-weight:500}
+.diff{font-size:10px;padding:1px 7px;border:1px solid}
+.diff.beginner{color:var(--pass);border-color:#4ade8033}
+.diff.intermediate{color:var(--fail);border-color:#fbbf2433}
+.diff.advanced{color:var(--blocked);border-color:#f8717133}
+.task-card .start{align-self:flex-start}
+.task-card.locked{opacity:.45}
+.task-card.locked .start{display:none}
+.lock-note{color:var(--faint);font-size:10px;margin-top:8px}
+.cat-footer{padding:28px 32px;color:var(--faint);font-size:10px;border-top:1px solid var(--border);
+  display:flex;justify-content:space-between}
+
+/* ============ Provisioning 覆盖层 ============ */
+#screen-prov{position:fixed;inset:0;background:var(--bg);z-index:200;display:none;
+  align-items:center;justify-content:center}
+#screen-prov.show{display:flex}
+.prov-box{width:420px}
+.prov-box .kicker{color:var(--accent);font-size:10px;letter-spacing:.3em;margin-bottom:8px}
+.prov-box h2{color:var(--white);font-size:20px;margin-bottom:28px}
+.prov-steps{display:flex;flex-direction:column;gap:0;border-left:1px solid var(--border);margin-left:5px}
+.prov-step{padding:10px 0 10px 20px;position:relative;color:var(--faint);transition:color .3s;font-size:11px}
+.prov-step::before{content:'';position:absolute;left:-5px;top:14px;width:9px;height:9px;border-radius:50%;
+  background:var(--bg);border:1px solid var(--faint);transition:all .3s}
+.prov-step.doing{color:var(--text)}
+.prov-step.doing::before{border-color:var(--accent);animation:pulse 1s infinite}
+.prov-step.done{color:var(--muted)}
+.prov-step.done::before{background:var(--accent);border-color:var(--accent)}
+@keyframes pulse{50%{box-shadow:0 0 0 5px var(--accent-dim)}}
+.prov-bar{height:1px;background:var(--border);margin-top:28px;position:relative;overflow:hidden}
+.prov-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--accent);transition:width .6s}
+.prov-cancel{margin-top:20px;color:var(--faint);font-size:10px;background:none;border:none;letter-spacing:.1em}
+.prov-cancel:hover{color:var(--blocked)}
+
+/* ============ 工作台布局 ============ */
+#screen-lab{display:none;height:100vh;grid-template-rows:48px 1fr auto;opacity:0;transition:opacity .5s}
+#screen-lab.show{display:grid}
+#screen-lab.visible{opacity:1}
+.topbar{display:flex;align-items:center;gap:16px;padding:0 16px;border-bottom:1px solid var(--border);background:var(--panel)}
+.topbar .logo{font-size:12px}
+.topbar .sep{width:1px;height:20px;background:var(--border)}
+.inst-title{color:var(--muted);font-size:11px}
+.inst-title b{color:var(--text);font-weight:500}
+.lease{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+.lease.warn{color:var(--fail);animation:blink 1.2s infinite}
+@keyframes blink{50%{opacity:.5}}
+.top-actions{display:flex;gap:8px}
+.demo-menu{position:relative}
+.demo-pop{position:absolute;top:34px;right:0;background:var(--panel2);border:1px solid var(--border);
+  min-width:190px;display:none;z-index:50}
+.demo-pop.show{display:block}
+.demo-pop button{display:block;width:100%;text-align:left;background:none;border:none;color:var(--muted);
+  padding:9px 14px;font-size:11px}
+.demo-pop button:hover{background:var(--panel);color:var(--accent)}
+
+.main{display:grid;grid-template-columns:264px 1fr 344px;min-height:0}
+
+/* 左侧步骤栏 */
+.steps-col{border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+.col-head{padding:12px 16px;border-bottom:1px solid var(--border);color:var(--muted);
+  font-size:10px;letter-spacing:.2em;display:flex;justify-content:space-between;align-items:center}
+.progress-line{height:2px;background:var(--border)}
+.progress-line i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s}
+.step-list{flex:1;overflow-y:auto}
+.step{border-bottom:1px solid var(--border)}
+.step-head{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;transition:background .15s;user-select:none}
+.step-head:hover{background:var(--panel2)}
+.step.locked .step-head{cursor:not-allowed;opacity:.5}
+.step-ico{width:18px;height:18px;border:1px solid var(--faint);display:flex;align-items:center;justify-content:center;
+  font-size:10px;color:var(--muted);flex-shrink:0;transition:all .3s}
+.step.s-locked .step-ico{color:var(--faint)}
+.step.s-available .step-ico{border-color:var(--info);color:var(--info)}
+.step.s-in_progress .step-ico{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+.step.s-checking .step-ico{border-color:var(--info);color:var(--info)}
+.step.s-checking .step-ico svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.step.s-passed .step-ico{border-color:var(--pass);color:var(--pass);background:#4ade8011}
+.step.s-blocked .step-ico{border-color:var(--blocked);color:var(--blocked)}
+.step-name{flex:1;color:var(--text);font-size:12px}
+.step.locked .step-name{color:var(--muted)}
+.step-attempts{color:var(--faint);font-size:10px}
+.step-body{display:none;padding:0 14px 14px 42px}
+.step.open .step-body{display:block}
+.step-body .obj{color:var(--muted);font-size:11px;margin-bottom:8px}
+.step-body .obj b{color:var(--info);font-weight:500}
+.step-body .ins{color:var(--text);font-size:11px;margin-bottom:12px;border-left:2px solid var(--border);padding-left:10px}
+.dep-line{font-size:10px;color:var(--faint);margin-bottom:8px}
+.dep-line span{color:var(--fail)}
+.flash-pass{animation:flashPass 1s}
+@keyframes flashPass{0%{background:#4ade8022}100%{background:transparent}}
+
+/* 中央 */
+.center-col{display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.tab-bar{display:flex;border-bottom:1px solid var(--border);background:var(--panel)}
+.tab-bar .tab{padding:10px 18px;color:var(--muted);font-size:11px;letter-spacing:.08em;cursor:pointer;
+  border-right:1px solid var(--border);transition:all .15s;user-select:none}
+.tab-bar .tab.on{color:var(--accent);background:var(--bg);box-shadow:inset 0 1px 0 var(--accent)}
+.tab-bar .conn{margin-left:auto;display:flex;align-items:center;gap:6px;padding:0 14px;font-size:10px;color:var(--pass)}
+.tab-bar .conn.off{color:var(--blocked)}
+.term-wrap{flex:1;position:relative;min-height:0;display:flex;flex-direction:column}
+.term{flex:1;overflow-y:auto;padding:14px 16px;font-size:12px;line-height:1.7;cursor:text}
+.term .ln{white-space:pre-wrap;word-break:break-all}
+.term .p{color:var(--accent)}
+.term .c-ok{color:var(--pass)}.term .c-err{color:var(--blocked)}.term .c-dim{color:var(--muted)}.term .c-warn{color:var(--fail)}
+.term-input{display:flex;align-items:center;padding:10px 16px;border-top:1px solid var(--border)}
+.term-input .p{color:var(--accent);margin-right:8px;white-space:nowrap}
+.term-input input{flex:1;background:none;border:none;outline:none;color:var(--white);font-family:var(--mono);font-size:12px;caret-color:var(--accent)}
+.term-overlay{position:absolute;inset:0;background:rgba(13,13,13,.82);backdrop-filter:blur(2px);
+  display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:10}
+.term-overlay.show{display:flex}
+.term-overlay .msg{color:var(--fail);font-size:12px}
+.term-overlay .sub{color:var(--muted);font-size:10px}
+.code-view{display:none;flex:1;min-height:0;grid-template-columns:180px 1fr}
+.code-view.show{display:grid}
+.file-tree{border-right:1px solid var(--border);padding:12px 0;font-size:11px}
+.file-tree .f{padding:5px 16px;color:var(--muted);cursor:pointer}
+.file-tree .f:hover{color:var(--text)}
+.file-tree .f.on{color:var(--accent);background:var(--panel2)}
+.file-tree .dir{color:var(--faint);padding:8px 16px 4px;font-size:10px;letter-spacing:.15em}
+.file-content{overflow-y:auto;padding:14px 20px;font-size:12px}
+.file-content .ln{display:flex}
+.file-content .no{width:34px;color:var(--faint);user-select:none;text-align:right;padding-right:14px}
+.file-content .hl{background:#5eead412}
+
+/* 右侧 */
+.right-col{border-left:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+.r-tabs{display:flex;border-bottom:1px solid var(--border)}
+.r-tab{flex:1;text-align:center;padding:10px 0;color:var(--muted);font-size:11px;cursor:pointer;user-select:none;
+  border-bottom:1px solid transparent;transition:all .15s;position:relative}
+.r-tab.on{color:var(--accent);border-bottom-color:var(--accent)}
+.r-tab .n{position:absolute;top:5px;right:12px;background:var(--fail);color:#0d0d0d;font-size:9px;
+  min-width:14px;height:14px;line-height:14px;text-align:center;border-radius:7px;padding:0 3px}
+.r-body{flex:1;overflow-y:auto;min-height:0}
+.r-pane{display:none;padding:16px}
+.r-pane.on{display:block}
+.pane-label{color:var(--faint);font-size:10px;letter-spacing:.2em;margin-bottom:12px}
+.obj-box{border:1px solid var(--border);padding:14px;margin-bottom:14px}
+.obj-box h4{color:var(--white);font-size:12px;margin-bottom:6px;font-weight:500}
+.obj-box p{color:var(--muted);font-size:11px}
+.cond-tree{font-size:11px;color:var(--muted)}
+.cond-tree .node{padding:3px 0 3px 14px;border-left:1px solid var(--border);margin-left:4px}
+.cond-tree .k{color:var(--info)}
+.cond-tree .ok{color:var(--pass)}
+.cond-tree .no{color:var(--fail)}
+.check-item{border:1px solid var(--border);margin-bottom:10px;animation:toastIn .3s}
+.check-head{display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:11px}
+.check-head .name{flex:1;color:var(--text)}
+.st{font-size:9px;padding:1px 7px;border:1px solid;letter-spacing:.08em}
+.st.PASSED{color:var(--pass);border-color:#4ade8044}
+.st.FAILED{color:var(--fail);border-color:#fbbf2444}
+.st.ERROR{color:var(--error);border-color:#a78bfa44}
+.st.TIMEOUT{color:var(--timeout);border-color:#fb923c44}
+.trig{color:var(--faint);font-size:9px}
+.check-detail{display:none;border-top:1px solid var(--border);padding:12px;font-size:11px}
+.check-item.open .check-detail{display:block}
+.ev-grid{display:grid;grid-template-columns:70px 1fr;gap:4px 10px;margin-bottom:10px}
+.ev-grid .k{color:var(--faint)}
+.ev-grid .v{color:var(--text)}
+.ev-grid .v.bad{color:var(--fail)}
+.ev-grid .v.good{color:var(--pass)}
+.ev-card{background:var(--bg);border:1px solid var(--border);padding:10px;margin-top:6px}
+.ev-card .kind{color:var(--info);font-size:9px;letter-spacing:.15em;margin-bottom:4px}
+.ev-card pre{color:var(--muted);font-size:10px;white-space:pre-wrap}
+.diag{color:var(--fail);font-size:10px;margin-top:8px}
+.error-note{color:var(--error);font-size:10px;margin-top:8px;border:1px dashed #a78bfa44;padding:8px}
+.hint{border:1px solid var(--border);margin-bottom:10px;padding:12px;font-size:11px;animation:toastIn .3s}
+.hint .lv{color:var(--info);font-size:9px;letter-spacing:.15em;margin-bottom:4px}
+.hint p{color:var(--text)}
+.hint.locked{opacity:.5}
+.hint.locked p{color:var(--faint)}
+.unlock-cond{color:var(--faint);font-size:10px;margin-top:6px}
+/* Agent */
+.ctx-box{border:1px dashed var(--border);padding:10px;font-size:10px;color:var(--muted);margin-bottom:12px}
+.ctx-box b{color:var(--faint);font-weight:400;display:block;letter-spacing:.15em;margin-bottom:4px}
+.chat{display:flex;flex-direction:column;gap:12px;margin-bottom:12px}
+.msg-u{align-self:flex-end;background:var(--panel2);border:1px solid var(--border);padding:8px 12px;max-width:90%;font-size:11px;color:var(--text)}
+.msg-a{align-self:flex-start;border-left:2px solid var(--accent);padding:4px 0 4px 12px;max-width:95%;font-size:11px;color:var(--text)}
+.msg-a .cite{color:var(--info);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.msg-a .cite:hover{color:var(--accent)}
+.chat-input{display:flex;border:1px solid var(--border);margin-top:auto}
+.chat-input input{flex:1;background:none;border:none;outline:none;padding:10px 12px;color:var(--white);font-family:var(--mono);font-size:11px}
+.chat-input button{background:none;border:none;border-left:1px solid var(--border);color:var(--accent);padding:0 16px;font-size:11px}
+.agent-suggest{border:1px solid #fbbf2444;background:#fbbf2408;padding:10px 12px;font-size:11px;color:var(--fail);
+  margin-bottom:12px;display:none;animation:toastIn .3s}
+.agent-suggest.show{display:block}
+.agent-suggest button{margin-left:8px;background:none;border:1px solid #fbbf2466;color:var(--fail);font-size:10px;padding:2px 8px}
+.cursor-blink::after{content:'▋';color:var(--accent);animation:blink 1s infinite}
+
+/* 底部抽屉 */
+.drawer{border-top:1px solid var(--border);background:var(--panel)}
+.drawer-bar{display:flex;align-items:center;height:32px;padding:0 16px;cursor:pointer;user-select:none;gap:14px}
+.drawer-bar .t{color:var(--muted);font-size:10px;letter-spacing:.2em}
+.drawer-bar:hover .t{color:var(--text)}
+.drawer-bar .arrow{margin-left:auto;color:var(--faint);transition:transform .3s;font-size:10px}
+.drawer.open .drawer-bar .arrow{transform:rotate(180deg)}
+.d-tabs{display:flex;gap:2px;margin-left:10px}
+.d-tab{font-size:10px;color:var(--faint);padding:2px 10px;cursor:pointer;border:1px solid transparent}
+.d-tab.on{color:var(--accent);border-color:var(--border)}
+.drawer-body{height:0;overflow:hidden;transition:height .3s cubic-bezier(.4,0,.2,1)}
+.drawer.open .drawer-body{height:180px}
+.d-pane{display:none;height:100%;border-top:1px solid var(--border)}
+.d-pane.on{display:grid}
+#d-logs.d-pane.on{display:block;overflow-y:auto;padding:10px 16px;font-size:10px;color:var(--muted)}
+#d-logs .t{color:var(--faint);margin-right:10px}
+#d-metrics.d-pane.on{grid-template-columns:1fr 1fr}
+.metric-cell{border-right:1px solid var(--border);padding:12px 16px}
+.metric-cell h5{color:var(--faint);font-size:9px;letter-spacing:.2em;margin-bottom:6px;font-weight:400}
+.metric-cell .val{color:var(--white);font-size:18px}
+.metric-cell canvas{width:100%;height:60px;display:block}
+#d-topo.d-pane.on{display:flex;align-items:center;justify-content:center;gap:0;padding:20px}
+.topo-node{border:1px solid var(--border);padding:10px 18px;text-align:center;font-size:10px}
+.topo-node .st-dot{width:6px;height:6px;border-radius:50%;background:var(--pass);display:inline-block;margin-right:6px}
+.topo-node small{display:block;color:var(--faint);margin-top:4px}
+.topo-link{width:60px;height:1px;background:var(--border);position:relative}
+.topo-link::after{content:'';position:absolute;top:-2px;left:0;width:5px;height:5px;border-radius:50%;
+  background:var(--accent);animation:flow 2s linear infinite}
+@keyframes flow{to{left:55px}}
+
+/* 弹窗 */
+.modal-wrap{position:fixed;inset:0;background:rgba(0,0,0,.7);backdrop-filter:blur(3px);z-index:800;
+  display:none;align-items:center;justify-content:center}
+.modal-wrap.show{display:flex}
+.modal{width:400px;background:var(--panel2);border:1px solid var(--border);animation:modalIn .25s cubic-bezier(.4,0,.2,1)}
+@keyframes modalIn{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
+.modal-head{padding:16px 20px;border-bottom:1px solid var(--border);color:var(--white);font-size:13px;display:flex;gap:10px;align-items:center}
+.modal-head .warn-ico{color:var(--fail)}
+.modal-body{padding:20px;font-size:11px;color:var(--muted)}
+.modal-body .impact{border:1px solid #f8717144;background:#f871710a;padding:10px;margin-top:12px;color:var(--blocked);font-size:10px}
+.modal-foot{padding:14px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:10px}
+
+/* 完成遮罩 */
+#screen-done{position:fixed;inset:0;background:rgba(13,13,13,.95);z-index:300;display:none;
+  align-items:center;justify-content:center}
+#screen-done.show{display:flex}
+.done-box{text-align:center;max-width:460px}
+.done-box .big{font-size:34px;color:var(--white);font-weight:700;margin:18px 0 6px}
+.done-box .sub{color:var(--muted);font-size:11px;margin-bottom:26px}
+.done-stats{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--border);margin-bottom:26px}
+.done-stats div{padding:16px;border-right:1px solid var(--border)}
+.done-stats div:last-child{border-right:none}
+.done-stats .v{color:var(--accent);font-size:20px}
+.done-stats .k{color:var(--faint);font-size:9px;letter-spacing:.15em;margin-top:4px}
+.check-ring{width:64px;height:64px;margin:0 auto}
+.check-ring circle{stroke:var(--border);stroke-width:2;fill:none}
+.check-ring .arc{stroke:var(--accent);stroke-dasharray:170;stroke-dashoffset:170;animation:ring 1s .2s cubic-bezier(.4,0,.2,1) forwards}
+.check-ring .tick{stroke:var(--accent);stroke-width:3;fill:none;stroke-dasharray:40;stroke-dashoffset:40;animation:tick .5s 1s forwards;stroke-linecap:round}
+@keyframes ring{to{stroke-dashoffset:0}}
+@keyframes tick{to{stroke-dashoffset:0}}
+</style>
+</head>
+<body>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<!-- ============ 任务目录 ============ -->
+<div id="screen-catalog">
+  <div class="cat-header">
+    <div class="logo"><span class="sq"></span>DEV SIMULATOR <small>/ runtime mvp · v1alpha1</small></div>
+    <div class="env-tag">执行环境 <b>DOCKER DESKTOP · 本机单节点</b></div>
+  </div>
+  <div class="cat-hero">
+    <div class="kicker">TASK CATALOG / 任务目录</div>
+    <div class="mask-line"><h1>在真实 Linux 沙箱里，</h1></div>
+    <div class="mask-line"><h1>把运维肌肉练出来。</h1></div>
+    <p>每个任务都在独立 Docker 环境中运行。完成判定只认检测引擎的证据——<br>终端里发生了什么，证据说了算。</p>
+  </div>
+  <div class="filters">
+    <button class="chip on">全部</button>
+    <button class="chip">linux</button>
+    <button class="chip">redis</button>
+    <button class="chip">middleware</button>
+    <button class="chip">spring-boot</button>
+    <button class="chip">mysql</button>
+    <span style="color:var(--faint);font-size:10px;margin-left:auto;align-self:center">难度 ● beginner ●● intermediate ●●● advanced</span>
+  </div>
+  <div class="task-grid">
+    <div class="task-card" id="card-redis">
+      <span class="ver">v1.0.0 · 已发布</span>
+      <span class="diff beginner">beginner</span>
+      <h3>安装并配置 Redis</h3>
+      <p class="desc">在 Linux 环境中安装 Redis、启用 AOF 持久化，并验证读写与运行配置已生效。</p>
+      <div class="task-meta">
+        <span>时长 <b>30m</b></span><span>步骤 <b>2</b></span><span>检测 <b>5</b></span><span>租约 <b>45m</b></span>
+      </div>
+      <button class="btn primary start" id="btn-start">开始实验 →</button>
+    </div>
+    <div class="task-card locked">
+      <span class="ver">v0.9.2 · 已发布</span>
+      <span class="diff intermediate">intermediate</span>
+      <h3>Spring Boot 接入 Redis 缓存</h3>
+      <p class="desc">为接口增加缓存层，用 Actuator 指标证明第二次请求命中缓存、数据库查询下降。</p>
+      <div class="task-meta"><span>时长 <b>1h</b></span><span>步骤 <b>4</b></span><span>检测 <b>9</b></span></div>
+      <div class="lock-note">▲ 需先完成前置任务：redis-install-and-configure</div>
+    </div>
+    <div class="task-card locked">
+      <span class="ver">v1.1.0 · 已发布</span>
+      <span class="diff advanced">advanced</span>
+      <h3>MySQL 主从复制排障</h3>
+      <p class="desc">复制中断场景：读取 relay log、定位 GTID 缺口并恢复同步，全程用证据说话。</p>
+      <div class="task-meta"><span>时长 <b>2h</b></span><span>步骤 <b>6</b></span><span>检测 <b>14</b></span></div>
+      <div class="lock-note">▲ 需先完成前置任务：redis-install-and-configure</div>
+    </div>
+  </div>
+  <div class="cat-footer">
+    <span>DEV SIMULATOR RUNTIME — 交互设计稿（前端模拟数据）</span>
+    <span>51.5074° N, 0.1278° W · DOCKER DESKTOP 4.x</span>
+  </div>
+</div>
+
+<!-- ============ Provisioning ============ -->
+<div id="screen-prov">
+  <div class="prov-box">
+    <div class="kicker">PROVISIONING / 正在创建沙箱</div>
+    <h2>redis-install-and-configure <span style="color:var(--faint)">@1.0.0</span></h2>
+    <div class="prov-steps">
+      <div class="prov-step" data-t="0">创建实例记录 · TaskInstance CREATED</div>
+      <div class="prov-step" data-t="1">创建隔离网络 devsim-net-a1b2c3</div>
+      <div class="prov-step" data-t="2">拉取镜像 simulator/java-dev:21</div>
+      <div class="prov-step" data-t="3">启动 workspace 容器 · 挂载工作区卷</div>
+      <div class="prov-step" data-t="4">启动伴随服务 redis（未配置态）</div>
+      <div class="prov-step" data-t="5">沙箱就绪 · 实例进入 RUNNING</div>
+    </div>
+    <div class="prov-bar"><i id="prov-bar-i"></i></div>
+    <button class="prov-cancel" onclick="cancelProv()">取消并终止实例 ✕</button>
+  </div>
+</div>
+
+<!-- ============ 实验工作台 ============ -->
+<div id="screen-lab">
+  <div class="topbar">
+    <div class="logo"><span class="sq"></span>LAB</div>
+    <div class="sep"></div>
+    <span class="inst-title">实例 <b>ti-a1b2c3</b> · 安装并配置 Redis <span style="color:var(--faint)">@1.0.0</span></span>
+    <span class="badge b-run" id="inst-badge"><span class="dot"></span>RUNNING</span>
+    <div class="lease" id="lease">
+      <span>租约剩余</span><b id="lease-timer">44:59</b>
+      <button class="btn" id="btn-renew" style="display:none;padding:2px 10px;font-size:9px" onclick="renewLease()">续期</button>
+    </div>
+    <div class="top-actions">
+      <div class="demo-menu">
+        <button class="btn" onclick="document.getElementById('demo-pop').classList.toggle('show')">模拟事件 ▾</button>
+        <div class="demo-pop" id="demo-pop">
+          <button onclick="simLeaseWarning()">⚠ 租约即将到期警告</button>
+          <button onclick="simCheckError()">✕ 检测器 ERROR（平台异常）</button>
+          <button onclick="simDisconnect()">⌁ 终端断线 / 重连</button>
+          <button onclick="simBlocked()">▮ 沙箱 BLOCKED</button>
+        </div>
+      </div>
+      <button class="btn danger" onclick="openModal('reset')">重置</button>
+      <button class="btn danger" onclick="openModal('terminate')">终止</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <!-- 左侧步骤栏 -->
+    <div class="steps-col">
+      <div class="col-head"><span>STEPS / 步骤</span><span id="steps-count">0/2</span></div>
+      <div class="progress-line"><i id="progress-i"></i></div>
+      <div class="step-list" id="step-list">
+
+        <div class="step s-available open" id="step-1" data-step="1">
+          <div class="step-head" onclick="toggleStep(1)">
+            <span class="step-ico" id="ico-1">1</span>
+            <span class="step-name">安装 Redis</span>
+            <span class="step-attempts" id="att-1"></span>
+          </div>
+          <div class="step-body">
+            <p class="obj"><b>目标：</b>redis-server 与 redis-cli 命令在容器内可用</p>
+            <p class="ins">使用系统包管理器安装 Redis，并确认客户端可用。<br>提示：先确认系统使用的包管理器。</p>
+            <button class="btn primary" id="btn-check-1" onclick="runCheck(1)">运行检测 ▸</button>
+          </div>
+        </div>
+
+        <div class="step s-locked locked" id="step-2" data-step="2">
+          <div class="step-head" onclick="toggleStep(2)">
+            <span class="step-ico" id="ico-2">🔒</span>
+            <span class="step-name">启用 AOF 持久化</span>
+            <span class="step-attempts" id="att-2"></span>
+          </div>
+          <div class="step-body">
+            <p class="dep-line">依赖：<span>install-redis</span> 通过后解锁</p>
+            <p class="obj"><b>目标：</b>Redis 运行配置 appendonly 为 yes，且服务可响应 PING</p>
+            <p class="ins">修改正确的配置文件并使运行中的 Redis 加载该配置。<br>注意：改配置文件 ≠ 运行中的进程已加载。</p>
+            <button class="btn primary" id="btn-check-2" onclick="runCheck(2)">运行检测 ▸</button>
+          </div>
+        </div>
+
+      </div>
+      <div style="padding:12px 16px;border-top:1px solid var(--border);color:var(--faint);font-size:9px;line-height:1.8">
+        完成条件 completion<br>requiredSteps: install-redis, configure-aof<br>finalChecks: redis PING == PONG
+      </div>
+    </div>
+
+    <!-- 中央终端 -->
+    <div class="center-col">
+      <div class="tab-bar">
+        <div class="tab on" id="tab-term" onclick="switchCenter('term')">终端 TERMINAL</div>
+        <div class="tab" id="tab-code" onclick="switchCenter('code')">代码 /etc/redis</div>
+        <div class="conn" id="conn-ind"><span class="dot" style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block"></span> 已连接 /ws/terminal/ti-a1b2c3</div>
+      </div>
+      <div class="term-wrap">
+        <div class="code-view" id="code-view">
+          <div class="file-tree">
+            <div class="dir">/ETC/REDIS</div>
+            <div class="f on">redis.conf</div>
+            <div class="dir">/WORKSPACE</div>
+            <div class="f">README.md</div>
+            <div class="f">starter.sh</div>
+          </div>
+          <div class="file-content" id="file-content"></div>
+        </div>
+        <div class="term" id="term"></div>
+        <div class="term-input">
+          <span class="p">student@devsim:/workspace$</span>
+          <input id="term-in" placeholder="输入命令… 试试 apt install redis / redis-cli PING / 或 help" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="term-overlay" id="term-overlay">
+          <div class="msg">⌁ 连接已断开，正在重连…</div>
+          <div class="sub" id="reconnect-sub">第 1 次尝试 · 退避 1s</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧面板 -->
+    <div class="right-col">
+      <div class="r-tabs">
+        <div class="r-tab on" data-pane="goal" onclick="switchRight('goal')">目标</div>
+        <div class="r-tab" data-pane="checks" onclick="switchRight('checks')" id="rtab-checks">检测结果</div>
+        <div class="r-tab" data-pane="hints" onclick="switchRight('hints')" id="rtab-hints">提示<span class="n" id="hint-badge" style="display:none">1</span></div>
+        <div class="r-tab" data-pane="agent" onclick="switchRight('agent')">Agent</div>
+      </div>
+      <div class="r-body">
+        <div class="r-pane on" id="pane-goal">
+          <div class="pane-label">当前目标 / OBJECTIVE</div>
+          <div class="obj-box">
+            <h4 id="goal-title">安装 Redis</h4>
+            <p id="goal-desc">redis-server 与 redis-cli 命令在容器内可用。检测的是最终状态，而不是你敲过哪条命令。</p>
+          </div>
+          <div class="pane-label">完成条件树 / COMPLETION</div>
+          <div class="cond-tree" id="cond-tree">
+            <div><span class="k">all</span>（全部通过）</div>
+            <div class="node" id="ct-1a">▸ check: redis-server-installed <span id="ct-1a-s"></span></div>
+            <div class="node" id="ct-1b">▸ check: redis-cli-installed <span id="ct-1b-s"></span></div>
+          </div>
+          <div class="pane-label" style="margin-top:16px">整体进度</div>
+          <div style="font-size:24px;color:var(--white)" id="goal-progress">0<span style="color:var(--faint);font-size:12px"> / 2 必做步骤</span></div>
+        </div>
+
+        <div class="r-pane" id="pane-checks">
+          <div class="pane-label">检测记录 / CHECK EXECUTIONS（倒序）</div>
+          <div id="check-list">
+            <p style="color:var(--faint);font-size:11px">尚无检测记录。点击左侧「运行检测 ▸」发起第一次检测。</p>
+          </div>
+        </div>
+
+        <div class="r-pane" id="pane-hints">
+          <div class="pane-label">渐进提示 / PROGRESSIVE HINTS</div>
+          <div id="hint-list">
+            <div class="hint locked" id="hint-1">
+              <div class="lv">L1 · 概念</div>
+              <p>先确认系统使用的包管理器（Debian 系用 apt）。</p>
+              <div class="unlock-cond">🔒 失败 1 次后解锁</div>
+            </div>
+            <div class="hint locked" id="hint-2">
+              <div class="lv">L2 · 诊断</div>
+              <p>修改配置文件不代表运行中的进程已加载。比较配置文件值与 CONFIG GET 的运行值。</p>
+              <div class="unlock-cond">🔒 步骤 2 失败 1 次后解锁</div>
+            </div>
+            <div class="hint locked" id="hint-3">
+              <div class="lv">L3 · 操作</div>
+              <p>确认启动命令加载的是哪个 redis.conf；可用 redis-cli CONFIG SET appendonly yes 让运行配置立即生效。</p>
+              <div class="unlock-cond">🔒 步骤 2 失败 2 次后解锁</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="r-pane" id="pane-agent" style="display:none;flex-direction:column;height:100%">
+          <div class="ctx-box">
+            <b>AGENT 可见上下文（policySnapshot · deny 优先）</b>
+            当前步骤 · 最近检测状态（脱敏） · 最近 5 条命令摘要<br>
+            <span style="color:var(--faint)">不可见：参考答案 · 完整终端输出 · 平台内部数据</span>
+          </div>
+          <div class="agent-suggest" id="agent-suggest">
+            ⚠ 检测已连续失败，需要我帮你分析吗？<button onclick="askAgent(true)">好的</button>
+          </div>
+          <div class="chat" id="chat" style="flex:1;overflow-y:auto">
+            <div class="msg-a">你好，我是答疑 Agent。我只能解释证据和给出排查方向——<b>判分永远由检测引擎决定</b>。遇到卡点随时问我。</div>
+          </div>
+          <div class="chat-input">
+            <input id="agent-in" placeholder="向 Agent 提问…（回车发送）" autocomplete="off">
+            <button onclick="askAgent(false)">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部监控抽屉 -->
+  <div class="drawer" id="drawer">
+    <div class="drawer-bar" onclick="toggleDrawer()">
+      <span class="t">监控 / MONITORING</span>
+      <div class="d-tabs" onclick="event.stopPropagation()">
+        <span class="d-tab on" data-d="logs" onclick="switchDrawer('logs')">日志</span>
+        <span class="d-tab" data-d="metrics" onclick="switchDrawer('metrics')">指标</span>
+        <span class="d-tab" data-d="topo" onclick="switchDrawer('topo')">服务拓扑</span>
+      </div>
+      <span style="color:var(--faint);font-size:9px">由当前步骤推荐观察项</span>
+      <span class="arrow">▲</span>
+    </div>
+    <div class="drawer-body">
+      <div class="d-pane on" id="d-logs"></div>
+      <div class="d-pane" id="d-metrics">
+        <div class="metric-cell"><h5>CPU / WORKSPACE 容器</h5><div class="val" id="cpu-val">3.2%</div><canvas id="cv-cpu" height="60"></canvas></div>
+        <div class="metric-cell"><h5>内存 / WORKSPACE 容器</h5><div class="val" id="mem-val">186 MiB</div><canvas id="cv-mem" height="60"></canvas></div>
+      </div>
+      <div class="d-pane" id="d-topo">
+        <div class="topo-node"><span class="st-dot"></span>workspace<small>devsim-lab-ti-a1b2c3 · java-dev:21</small></div>
+        <div class="topo-link"></div>
+        <div class="topo-node"><span class="st-dot" style="background:var(--muted)"></span>redis<small>待配置 · devsim-net-a1b2c3</small></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 完成遮罩 -->
+<div id="screen-done">
+  <div class="done-box">
+    <svg class="check-ring" viewBox="0 0 60 60">
+      <circle cx="30" cy="30" r="27"/><circle class="arc" cx="30" cy="30" r="27" transform="rotate(-90 30 30)"/>
+      <polyline class="tick" points="18,31 27,40 43,22"/>
+    </svg>
+    <div class="big">任务完成</div>
+    <div class="sub">COMPLETED · 所有必做步骤与 finalChecks 均已通过 · 沙箱将按策略回收</div>
+    <div class="done-stats">
+      <div><div class="v">12:40</div><div class="k">用时</div></div>
+      <div><div class="v" id="done-attempts">3</div><div class="k">检测尝试</div></div>
+      <div><div class="v">5/5</div><div class="k">检测通过</div></div>
+    </div>
+    <button class="btn primary" onclick="location.reload()">返回任务目录</button>
+    <button class="btn" style="margin-left:8px" onclick="document.getElementById('screen-done').classList.remove('show')">查看证据回顾</button>
+  </div>
+</div>
+
+<!-- 确认弹窗 -->
+<div class="modal-wrap" id="modal">
+  <div class="modal">
+    <div class="modal-head"><span class="warn-ico">⚠</span><span id="modal-title">确认重置</span></div>
+    <div class="modal-body">
+      <span id="modal-desc"></span>
+      <div class="impact" id="modal-impact"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn danger" id="modal-ok" style="border-color:var(--blocked);color:var(--blocked)">确认执行</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ================= 状态 ================= */
+const S = {
+  step1:'available', step2:'locked',
+  att1:0, att2:0, redisInstalled:false, aofSet:false,
+  leaseSec:2699, attempts:0
+};
+const $=id=>document.getElementById(id);
+
+/* ================= Toast ================= */
+function toast(msg,sub='',type=''){
+  const t=document.createElement('div');t.className='toast '+type;
+  t.innerHTML=msg+(sub?`<small>${sub}</small>`:'');
+  $('toasts').appendChild(t);
+  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),300)},4200);
+}
+
+/* ================= 目录 → Provisioning ================= */
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>c.classList.toggle('on'));
+$('btn-start').onclick=()=>{
+  $('btn-start').textContent='创建中…';$('btn-start').disabled=true;
+  toast('POST /api/task-instances','Idempotency-Key: 7f3a…e9 · 201 Created');
+  setTimeout(()=>{$('screen-catalog').classList.add('hide');$('screen-prov').classList.add('show');runProv();},700);
+};
+function runProv(){
+  const steps=document.querySelectorAll('.prov-step');let i=0;
+  const tick=()=>{
+    if(i>0){steps[i-1].classList.replace('doing','done');}
+    if(i>=steps.length){enterLab();return;}
+    steps[i].classList.add('doing');
+    $('prov-bar-i').style.width=((i+1)/steps.length*100)+'%';
+    i++;setTimeout(tick,650+Math.random()*400);
+  };tick();
+}
+function cancelProv(){location.reload();}
+function enterLab(){
+  setTimeout(()=>{
+    $('screen-prov').classList.remove('show');
+    $('screen-lab').classList.add('show');
+    requestAnimationFrame(()=>$('screen-lab').classList.add('visible'));
+    setStep(1,'in_progress');
+    toast('● TaskInstanceStarted','沙箱已就绪，实例进入 RUNNING');
+    bootTerminal();startLease();startMetrics();
+  },600);
+}
+
+/* ================= 步骤状态机（仅 UI 呈现，权威在后端） ================= */
+const ICO={locked:'🔒',available:'▸',in_progress:'●',checking:'<svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="12 10"/></svg>',passed:'✓',blocked:'✕'};
+function setStep(n,st){
+  S['step'+n]=st;
+  const el=$('step-'+n);
+  el.className='step s-'+st+(el.classList.contains('open')?' open':'')+(st==='locked'?' locked':'');
+  $('ico-'+n).innerHTML=ICO[st]||st;
+  if(st!=='locked')el.classList.remove('locked');
+  updateProgress();
+}
+function toggleStep(n){
+  const st=S['step'+n];
+  if(st==='locked'){toast('步骤未解锁','dependsOn: 前置步骤通过后才可操作','warn');return;}
+  $('step-'+n).classList.toggle('open');
+}
+function updateProgress(){
+  const passed=(S.step1==='passed'?1:0)+(S.step2==='passed'?1:0);
+  $('progress-i').style.width=(passed/2*100)+'%';
+  $('steps-count').textContent=passed+'/2';
+  $('goal-progress').innerHTML=passed+'<span style="color:var(--faint);font-size:12px"> / 2 必做步骤</span>';
+}
+function setAtt(n,v){$('att-'+n).textContent=v>0?`尝试 ${v}`:'';}
+
+/* ================= 终端模拟 ================= */
+const term=$('term'),tin=$('term-in');
+function tLine(html,cls=''){const d=document.createElement('div');d.className='ln '+cls;d.innerHTML=html;term.appendChild(d);term.scrollTop=term.scrollHeight;}
+function typeLine(text,cls='',speed=14){return new Promise(res=>{const d=document.createElement('div');d.className='ln '+cls;term.appendChild(d);let i=0;const f=()=>{d.textContent=text.slice(0,++i);term.scrollTop=term.scrollHeight;if(i<text.length)setTimeout(f,speed);else res();};f();});}
+async function bootTerminal(){
+  await typeLine('[devsim] workspace 容器已就绪 · image simulator/java-dev:21','c-dim',10);
+  await typeLine('[devsim] 工作区已挂载 /workspace · 网络 devsim-net-a1b2c3（出站受限）','c-dim',10);
+  await typeLine('[devsim] 提示：本终端经 /ws/terminal/ti-a1b2c3 转发，命令摘要将计入审计','c-dim',10);
+  tLine('&nbsp;');tin.focus();
+}
+tin.addEventListener('keydown',e=>{
+  if(e.key!=='Enter')return;
+  const cmd=tin.value.trim();tin.value='';if(!cmd)return;
+  tLine(`<span class="p">student@devsim:/workspace$</span> ${cmd.replace(/</g,'&lt;')}`);
+  handleCmd(cmd);
+});
+function handleCmd(cmd){
+  const c=cmd.toLowerCase();
+  if(c==='help'){tLine('可用演示命令：','c-dim');tLine('  apt install redis        安装 Redis（推进步骤 1）','c-dim');tLine('  redis-cli PING           测试 Redis 是否响应','c-dim');tLine('  redis-cli CONFIG SET appendonly yes   让 AOF 运行配置生效（推进步骤 2）','c-dim');return;}
+  if(c.startsWith('apt')&&c.includes('install')){
+    let i=0;const lines=['Reading package lists... Done','Building dependency tree... Done','The following NEW packages will be installed: redis-server','Get:1 http://deb.debian.org redis-server 6:7.0.15 [1,384 kB]','Setting up redis-server ...','Processing triggers for systemd ...'];
+    const f=()=>{if(i<lines.length){tLine(lines[i++],'c-dim');setTimeout(f,300);}else{tLine('✔ 安装完成。可以点击「运行检测」验证了。','c-ok');S.redisInstalled=true;}};
+    f();return;
+  }
+  if(c==='redis-cli ping'){
+    if(!S.redisInstalled){tLine('redis-cli: command not found','c-err');}
+    else{tLine('PONG','c-ok');}
+    return;
+  }
+  if(c.includes('config')&&c.includes('appendonly')&&c.includes('yes')){
+    if(!S.redisInstalled){tLine('redis-cli: command not found','c-err');return;}
+    tLine('OK','c-ok');S.aofSet=true;tLine('✔ 运行配置 appendonly 已设为 yes。去跑检测吧。','c-ok');
+    markConfLine();return;
+  }
+  if(c==='clear'){term.innerHTML='';return;}
+  tLine(`bash: ${cmd.split(' ')[0]}: command not found（演示终端，仅支持 help 列出的命令）`,'c-err');
+}
+$('term').parentElement.addEventListener('click',()=>tin.focus());
+
+/* 代码视图 */
+const CONF=[['# Redis 配置文件（片段）',0],['bind 127.0.0.1',0],['port 6379',0],['daemonize yes',0],['# 持久化配置',0],['appendonly no',1],['appendfilename "appendonly.aof"',0],['appendfsync everysec',0]];
+function renderConf(){
+  $('file-content').innerHTML=CONF.map(([t,hl],i)=>{
+    let txt=t;
+    if(S.aofSet&&i===5)txt='appendonly yes   # ← 运行配置已通过 CONFIG SET 生效';
+    return `<div class="ln ${hl?'hl':''}"><span class="no">${i+1}</span><span>${txt}</span></div>`;
+  }).join('');
+}
+function markConfLine(){renderConf();}
+renderConf();
+
+/* ================= 检测模拟 ================= */
+let execSeq=0;
+function runCheck(n){
+  const st=S['step'+n];
+  if(st==='locked'||st==='checking'||st==='passed')return;
+  const prev=st;setStep(n,'checking');
+  $('btn-check-'+n).disabled=true;$('btn-check-'+n).textContent='检测中…';
+  S.attempts++;S['att'+n]++;setAtt(n,S['att'+n]);
+  toast(`POST /steps/step-${n}/checks`,`commandId: cmd-${++execSeq} · 202 Accepted · executionId: ce-${1000+execSeq}`);
+  setTimeout(()=>{
+    $('btn-check-'+n).disabled=false;$('btn-check-'+n).textContent='运行检测 ▸';
+    if(n===1)resolveCheck1();else resolveCheck2();
+  },1800);
+}
+function addCheckRecord({name,status,trig='MANUAL',dur,expected,actual,ev,diag,errorNote}){
+  const list=$('check-list');
+  if(list.querySelector('p'))list.innerHTML='';
+  const el=document.createElement('div');el.className='check-item';
+  el.innerHTML=`<div class="check-head" onclick="this.parentElement.classList.toggle('open')">
+      <span class="st ${status}">${status}</span><span class="name">${name}</span>
+      <span class="trig">${trig} · ${dur}</span></div>
+    <div class="check-detail">
+      <div class="ev-grid">
+        <span class="k">expected</span><span class="v good">${expected}</span>
+        <span class="k">actual</span><span class="v ${status==='PASSED'?'good':'bad'}">${actual}</span>
+      </div>
+      ${ev?`<div class="ev-card"><div class="kind">EVIDENCE · ${ev.kind}</div><pre>${ev.text}</pre></div>`:''}
+      ${diag?`<div class="diag">▲ diagnostics: ${diag}</div>`:''}
+      ${errorNote?`<div class="error-note">${errorNote}</div>`:''}
+      <div style="color:var(--faint);font-size:9px;margin-top:8px">checkExecution ce-${1000+execSeq} · 证据已脱敏 · requestId req_8f2e…</div>
+    </div>`;
+  list.prepend(el);
+  const tab=$('rtab-checks');
+  tab.classList.add('on');document.querySelector('.r-tab.on')?.classList.remove('on');tab.classList.add('on');
+  document.querySelectorAll('.r-pane').forEach(p=>p.classList.remove('on'));$('pane-checks').classList.add('on');
+}
+function resolveCheck1(){
+  if(!S.redisInstalled){
+    setStep(1,'in_progress');
+    $('ct-1a-s').innerHTML='<span class="no">✗</span>';$('ct-1b-s').innerHTML='<span class="no">✗</span>';
+    addCheckRecord({name:'install-redis / completion.all',status:'FAILED',dur:'0.42s',
+      expected:'command exists: redis-server, redis-cli',actual:'both not found',
+      ev:{kind:'command-output',text:'$ which redis-server redis-cli\n(not found)\nexit code: 1'},
+      diag:'REDIS_NOT_INSTALLED'});
+    unlockHint(1);
+    toast('✗ 检测 FAILED','这是「学生未达标」，查看证据定位问题','err');
+  }else{
+    passStep(1,['ct-1a','ct-1b']);
+    addCheckRecord({name:'install-redis / completion.all',status:'PASSED',dur:'0.18s',
+      expected:'command exists: redis-server, redis-cli',actual:'/usr/bin/redis-server, /usr/bin/redis-cli',
+      ev:{kind:'command-output',text:'$ which redis-server redis-cli\n/usr/bin/redis-server\n/usr/bin/redis-cli'}});
+    setTimeout(()=>{
+      setStep(2,'available');$('step-2').classList.add('open');
+      toast('● StepPassed → 步骤已解锁','事件: step-status · configure-aof AVAILABLE');
+      $('goal-title').textContent='启用 AOF 持久化';
+      $('goal-desc').textContent='Redis 运行配置 appendonly 为 yes，且服务可响应 PING。';
+      $('cond-tree').innerHTML=`<div><span class="k">all</span>（全部通过）</div>
+        <div class="node">▸ check: redis-running <span id="ct-2a-s"></span></div>
+        <div class="node">▸ check: redis-aof <span id="ct-2b-s"></span></div>`;
+    },1200);
+  }
+}
+function resolveCheck2(){
+  if(!S.aofSet){
+    setStep(2,'in_progress');
+    const canPing=S.redisInstalled;
+    $('ct-2a-s')&&( $('ct-2a-s').innerHTML=canPing?'<span class="ok">✓</span>':'<span class="no">✗</span>');
+    $('ct-2b-s')&&( $('ct-2b-s').innerHTML='<span class="no">✗</span>');
+    addCheckRecord({name:'configure-aof / redis.config(appendonly)',status:'FAILED',dur:'0.31s',
+      expected:'appendonly == "yes"',actual:'"no"（运行值，来自 CONFIG GET）',
+      ev:{kind:'config',text:'$ redis-cli CONFIG GET appendonly\n1) "appendonly"\n2) "no"'},
+      diag:'REDIS_RUNTIME_CONFIG_MISMATCH'});
+    unlockHint(2);
+    if(S.att2>=2){unlockHint(3);}
+    if(S.att2>=3){$('agent-suggest').classList.add('show');}
+    toast('✗ 检测 FAILED','配置文件值 ≠ 运行值，见证据','err');
+  }else{
+    passStep(2,[]);
+    addCheckRecord({name:'configure-aof / completion.all',status:'PASSED',dur:'0.22s',
+      expected:'PING==PONG 且 appendonly=="yes"',actual:'PONG · "yes"',
+      ev:{kind:'config',text:'$ redis-cli CONFIG GET appendonly\n1) "appendonly"\n2) "yes"'}});
+    setTimeout(()=>{
+      addCheckRecord({name:'finalChecks / final-health',status:'PASSED',trig:'SYSTEM',dur:'0.12s',
+        expected:'PING == PONG',actual:'PONG',ev:{kind:'command-output',text:'$ redis-cli PING\nPONG'}});
+      toast('★ TaskCompleted','必做步骤与 finalChecks 全部通过');
+      $('done-attempts').textContent=S.attempts;
+      setTimeout(()=>$('screen-done').classList.add('show'),900);
+    },1500);
+  }
+}
+function passStep(n,cts){
+  setStep(n,'passed');
+  cts.forEach(id=>{const s=$(id+'-s');if(s)s.innerHTML='<span class="ok">✓</span>';});
+  const el=$('step-'+n);el.classList.remove('flash-pass');void el.offsetWidth;el.classList.add('flash-pass');
+  toast('✓ 步骤通过',`step-${n} · StepPassed 事件已推送`);
+}
+function unlockHint(n){
+  const h=$('hint-'+n);if(!h||!h.classList.contains('locked'))return;
+  h.classList.remove('locked');h.querySelector('.unlock-cond').textContent='✓ 已解锁';
+  $('hint-badge').style.display='inline-block';
+  toast('🔓 新提示已解锁','渐进提示 L'+n+' · when: failedAttemptsGte');
+}
+
+/* ================= Agent ================= */
+function switchRight(p){
+  document.querySelectorAll('.r-tab').forEach(t=>t.classList.toggle('on',t.dataset.pane===p));
+  document.querySelectorAll('.r-pane').forEach(x=>{x.classList.remove('on');x.style.display='';});
+  const pane=$('pane-'+p);pane.classList.add('on');
+  if(p==='agent')pane.style.display='flex';
+  if(p==='hints')$('hint-badge').style.display='none';
+}
+function askAgent(auto){
+  const inp=$('agent-in');const q=auto?'为什么我的 AOF 配置改了但没生效？':inp.value.trim();
+  if(!q)return;inp.value='';
+  $('agent-suggest').classList.remove('show');
+  const chat=$('chat');
+  chat.insertAdjacentHTML('beforeend',`<div class="msg-u">${q.replace(/</g,'&lt;')}</div>`);
+  const a=document.createElement('div');a.className='msg-a cursor-blink';chat.appendChild(a);chat.scrollTop=chat.scrollHeight;
+  const answer=S.step2!=='passed'
+    ?`我看了最近的检测证据：<span class="cite">CONFIG GET appendonly 返回 "no"</span>——这说明你改的可能是配置文件，但运行中的进程还没加载它。\n\n两条路：① 用 redis-cli CONFIG SET appendonly yes 让运行配置立即生效；② 确认启动时加载的是哪个 redis.conf 再重启。\n\n（L2 诊断级提示 · 我不会替你完成步骤，判分由检测引擎决定）`
+    :`步骤已全部通过，干得漂亮。finalChecks 的证据也已归档。`;
+  let i=0;const text=answer;
+  const f=()=>{a.innerHTML=text.slice(0,++i).replace(/\n/g,'<br>');chat.scrollTop=chat.scrollHeight;
+    if(i<text.length)setTimeout(f,18);else a.classList.remove('cursor-blink');};
+  setTimeout(f,500);
+}
+$('agent-in').addEventListener('keydown',e=>{if(e.key==='Enter')askAgent(false);});
+
+/* ================= 中央切换 ================= */
+function switchCenter(v){
+  $('tab-term').classList.toggle('on',v==='term');
+  $('tab-code').classList.toggle('on',v==='code');
+  $('code-view').classList.toggle('show',v==='code');
+  $('term').style.display=v==='code'?'none':'block';
+  document.querySelector('.term-input').style.display=v==='code'?'none':'flex';
+}
+
+/* ================= 抽屉 ================= */
+function toggleDrawer(){$('drawer').classList.toggle('open');}
+function switchDrawer(d){
+  document.querySelectorAll('.d-tab').forEach(t=>t.classList.toggle('on',t.dataset.d===d));
+  document.querySelectorAll('.d-pane').forEach(p=>p.classList.toggle('on',p.id==='d-'+d));
+  if(!$('drawer').classList.contains('open'))$('drawer').classList.add('open');
+}
+const LOGS=['[redis] oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo','[redis] Redis version=7.0.15, just started','[redis] * Loading RDB produced by version 7.0.15','[redis] * Ready to accept connections tcp','[devsim-checker] ce-1001 command.exists redis-server → PASSED (18ms)','[devsim-checker] ce-1002 redis.config appendonly → FAILED actual="no"','[devsim] terminal session ts-5 opened · user student'];
+function pushLog(){
+  const el=$('d-logs');const now=new Date().toTimeString().slice(0,8);
+  const line=LOGS[Math.floor(Math.random()*LOGS.length)];
+  el.insertAdjacentHTML('beforeend',`<div><span class="t">${now}</span>${line}</div>`);
+  if(el.children.length>60)el.firstChild.remove();el.scrollTop=el.scrollHeight;
+}
+setInterval(pushLog,2200);
+
+/* 指标 sparkline */
+function spark(cv,color,base,spread){
+  const c=$(cv);const ctx=c.getContext('2d');const data=Array.from({length:40},()=>base+Math.random()*spread);
+  return setInterval(()=>{
+    if(document.hidden)return;
+    data.push(base+Math.random()*spread);data.shift();
+    const w=c.width=c.offsetWidth,h=c.height=60;ctx.clearRect(0,0,w,h);
+    ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();
+    data.forEach((v,i)=>{const x=i/(data.length-1)*w,y=h-(v/(base+spread))*h*.9-3;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+    ctx.stroke();
+  },900);
+}
+function startMetrics(){
+  spark('cv-cpu','#5eead4',2,6);spark('cv-mem','#7dd3fc',8,4);
+  setInterval(()=>{$('cpu-val').textContent=(2+Math.random()*6).toFixed(1)+'%';$('mem-val').textContent=(180+Math.random()*20|0)+' MiB';},1500);
+}
+
+/* ================= 租约 ================= */
+function startLease(){
+  setInterval(()=>{
+    if(S.leaseSec<=0)return;S.leaseSec--;
+    const m=String(S.leaseSec/60|0).padStart(2,'0'),s=String(S.leaseSec%60).padStart(2,'0');
+    $('lease-timer').textContent=m+':'+s;
+  },1000);
+}
+function simLeaseWarning(){
+  $('lease').classList.add('warn');$('btn-renew').style.display='inline-block';S.leaseSec=299;
+  toast('⚠ SandboxLeaseExpiring','租约 5 分钟内到期 · 事件: lease-warning','warn');
+  document.getElementById('demo-pop').classList.remove('show');
+}
+function renewLease(){
+  S.leaseSec=2699;$('lease').classList.remove('warn');$('btn-renew').style.display='none';
+  toast('✓ 租约已续期','leaseDuration 重置为 45 分钟');
+}
+
+/* ================= 模拟事件 ================= */
+function simCheckError(){
+  document.getElementById('demo-pop').classList.remove('show');
+  addCheckRecord({name:'configure-aof / redis.config(appendonly)',status:'ERROR',dur:'3.00s',
+    expected:'appendonly == "yes"',actual:'（无法获取 · 检测器执行异常）',
+    ev:{kind:'command-output',text:'checker redis.config@1 抛出异常:\njava.net.SocketTimeoutException: connect timed out'},
+    errorNote:'ⓘ CHECK_EXEC_ERROR — 这是平台/环境异常，不是学生失败，不计入尝试次数，可安全重试。'});
+  toast('✕ 检测 ERROR','ERROR ≠ FAILED · 不影响学生判定','err');
+}
+function simDisconnect(){
+  document.getElementById('demo-pop').classList.remove('show');
+  $('term-overlay').classList.add('show');
+  $('conn-ind').classList.add('off');$('conn-ind').innerHTML='● 连接断开';
+  let n=1,back=1;
+  const f=()=>{ $('reconnect-sub').textContent=`第 ${n} 次尝试 · 退避 ${back}s`;
+    n++;back=Math.min(back*2,8);
+    if(n<=3)setTimeout(f,1200);
+    else setTimeout(()=>{
+      $('term-overlay').classList.remove('show');
+      $('conn-ind').classList.remove('off');$('conn-ind').innerHTML='● 已连接 /ws/terminal/ti-a1b2c3（会话已恢复）';
+      tLine('[devsim] WebSocket 重连成功 · PTY 会话已恢复 · 已重新同步尺寸','c-dim');
+      toast('⌁ 终端已重连','重连后自动拉取实例视图对账');
+    },1200);
+  };f();
+}
+function simBlocked(){
+  document.getElementById('demo-pop').classList.remove('show');
+  const b=$('inst-badge');b.className='badge b-blocked';b.innerHTML='<span class="dot"></span>BLOCKED';
+  toast('▮ 实例进入 BLOCKED','沙箱 inspect 失败 · 可重试或重置（requestId req_3c9a…）','err');
+  setTimeout(()=>{b.className='badge b-run';b.innerHTML='<span class="dot"></span>RUNNING';toast('✓ 沙箱恢复','实例回到 RUNNING');},5000);
+}
+
+/* ================= 弹窗 ================= */
+let modalAction=null;
+function openModal(kind){
+  modalAction=kind;
+  if(kind==='reset'){
+    $('modal-title').textContent='确认重置任务';
+    $('modal-desc').textContent='将按 resetPolicy 重建沙箱环境，回到任务初始状态。';
+    $('modal-impact').textContent='影响范围：当前容器内的全部修改（包括已安装的软件包和配置）将丢失；步骤状态回到初始；该操作会记录审计日志。';
+  }else{
+    $('modal-title').textContent='确认终止实例';
+    $('modal-desc').textContent='实例将进入终态 TERMINATED，不可恢复。';
+    $('modal-impact').textContent='影响范围：按资源清单精确销毁容器、网络与卷（不使用广泛 prune）；终端会话立即断开；未通过的进度不会保留。';
+  }
+  $('modal').classList.add('show');
+}
+function closeModal(){$('modal').classList.remove('show');}
+$('modal-ok').onclick=()=>{closeModal();toast('已执行 '+modalAction,'POST /api/task-instances/ti-a1b2c3/'+modalAction+' · 202','warn');};
+$('modal').addEventListener('click',e=>{if(e.target===$('modal'))closeModal();});
+document.addEventListener('click',e=>{if(!e.target.closest('.demo-menu'))$('demo-pop').classList.remove('show');});
+</script>
+</body>
+</html>

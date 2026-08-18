@@ -1,0 +1,17 @@
+# Build outputs
+runtime/target/
+web/node_modules/
+web/dist/
+
+# Extracted doc text (regenerable from docs/*.docx)
+.extracted/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store
+
+# Local runtime data
+*.log

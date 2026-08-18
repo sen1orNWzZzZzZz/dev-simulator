@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: devsim-runtime
+  main:
+    web-application-type: none
+    banner-mode: "off"
+
+logging:
+  level:
+    root: warn
