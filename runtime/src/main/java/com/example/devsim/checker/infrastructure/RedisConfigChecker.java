@@ -41,12 +41,18 @@ public class RedisConfigChecker extends AbstractExecChecker implements Checker<R
             ExecResult r = ctx.sandbox().exec(argv, ctx.timeout(), ctx.maxOutputBytes());
             String out = r.stdout().trim();
             if (r.exitCode() != 0) {
-                return CheckResult.error("redis-cli exited " + r.exitCode() + ": " + abbreviate(
-                        (r.stderr().isBlank() ? out : r.stderr().trim())), List.of());
+                // 与 RedisCommandChecker 一致：Redis 不可达 = FAILED（学生未达标），平台故障才是 ERROR。
+                String detail = r.stderr().isBlank() ? out : r.stderr().trim();
+                return CheckResult.failed("Cannot read Redis config " + key, key, abbreviate(detail), List.of());
             }
-            // --no-raw CONFIG GET prints "key\nvalue"; tolerate both forms.
+            // redis-cli --no-raw 的数组输出形如 `1) "appendonly"\n2) "yes"`；
+            // 取末元素后剥离编号与引号，同时兼容 --raw 的裸值输出。
             String[] lines = out.split("\\R");
             String actual = lines.length >= 2 ? lines[lines.length - 1].trim() : out;
+            actual = actual.replaceFirst("^\\d+\\)\\s*", "");
+            if (actual.length() >= 2 && actual.startsWith("\"") && actual.endsWith("\"")) {
+                actual = actual.substring(1, actual.length() - 1);
+            }
             return CheckResult.passed("CONFIG GET " + key + " = " + actual, actual)
                     .withEvidence(List.of(new com.example.devsim.checker.domain.Evidence(
                             "config", "Redis runtime config " + key,

@@ -32,6 +32,11 @@ public class TaskYamlLoader {
         return yamlMapper.treeToValue(tree, TaskDefinition.class);
     }
 
+    /** Binds a stored release snapshot (JSON string) back to the domain model. */
+    public TaskDefinition bindFromJson(String definitionJson) throws IOException {
+        return yamlMapper.readValue(definitionJson, TaskDefinition.class);
+    }
+
     public String readFile(Path taskYaml) throws IOException {
         return Files.readString(taskYaml);
     }

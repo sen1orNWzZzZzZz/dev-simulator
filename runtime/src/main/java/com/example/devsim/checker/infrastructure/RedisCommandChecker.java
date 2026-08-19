@@ -54,8 +54,11 @@ public class RedisCommandChecker extends AbstractExecChecker implements Checker<
             ExecResult r = ctx.sandbox().exec(argv, ctx.timeout(), ctx.maxOutputBytes());
             String out = r.stdout().trim();
             if (r.exitCode() != 0) {
-                return CheckResult.error("redis-cli exited " + r.exitCode() + ": " + abbreviate(
-                        (r.stderr().isBlank() ? out : r.stderr().trim())), List.of());
+                // redis-cli 退出非零（连不上、未安装、命令被拒绝）= 学生目标未达成，不是平台故障。
+                // 平台层故障经 SandboxException → ERROR，与 FAILED 严格区分（docs §8.1）。
+                String detail = r.stderr().isBlank() ? out : r.stderr().trim();
+                return CheckResult.failed("Redis " + verb + " did not succeed",
+                        verb + " success", abbreviate(detail), List.of());
             }
             return CheckResult.passed("Redis " + verb + " -> " + abbreviate(out), out);
         } catch (SandboxException e) {

@@ -1,0 +1,49 @@
+/* 设计 token 沿用 docs/index.html 交互稿（暗色 + JetBrains Mono） */
+:root {
+  --bg: #0d0d0d; --panel: #111111; --panel2: #161616; --border: #222222;
+  --text: #cccccc; --muted: #666666; --faint: #3a3a3a; --white: #f2f2f2;
+  --accent: #5eead4; --accent-dim: #5eead422;
+  --pass: #4ade80; --fail: #fbbf24; --error: #a78bfa; --timeout: #fb923c;
+  --blocked: #f87171; --info: #7dd3fc;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Microsoft YaHei', monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body, #root { height: 100%; }
+body {
+  background: var(--bg); color: var(--text); font-family: var(--mono);
+  font-size: 12px; line-height: 1.65; overflow: hidden;
+}
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); }
+::-webkit-scrollbar-track { background: transparent; }
+button { font-family: var(--mono); cursor: pointer; }
+
+.btn {
+  background: transparent; border: 1px solid var(--border); color: var(--text);
+  padding: 6px 14px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+  transition: all .15s;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn-primary { border-color: var(--accent); color: var(--accent); }
+.btn-primary:hover { background: var(--accent-dim); }
+.btn-danger { border-color: var(--blocked); color: var(--blocked); }
+.btn-danger:hover { background: #f8717118; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+  border: 1px solid var(--border); font-size: 10px; letter-spacing: .08em;
+  color: var(--muted); white-space: nowrap;
+}
+.badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge.b-run { color: var(--pass); border-color: #4ade8044; }
+.badge.b-prov { color: var(--info); border-color: #7dd3fc44; }
+.badge.b-blocked { color: var(--blocked); border-color: #f8717144; }
+.badge.b-done { color: var(--accent); border-color: #5eead444; }
+.badge.b-fail { color: var(--fail); border-color: #fbbf2444; }
+.badge.b-error { color: var(--error); border-color: #a78bfa44; }
+
+.card {
+  background: var(--panel); border: 1px solid var(--border); padding: 16px;
+}
+.muted { color: var(--muted); }

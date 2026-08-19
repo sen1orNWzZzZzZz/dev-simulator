@@ -1,0 +1,188 @@
+package com.example.devsim.runtime.application;
+
+import com.example.devsim.runtime.domain.StepStatus;
+import com.example.devsim.runtime.domain.TaskInstanceStateMachine;
+import com.example.devsim.runtime.domain.TaskInstanceStatus;
+import com.example.devsim.runtime.infrastructure.CheckExecutionEntity;
+import com.example.devsim.runtime.infrastructure.CheckExecutionRepository;
+import com.example.devsim.runtime.infrastructure.StepInstanceEntity;
+import com.example.devsim.runtime.infrastructure.StepInstanceRepository;
+import com.example.devsim.runtime.infrastructure.TaskInstanceEntity;
+import com.example.devsim.runtime.infrastructure.TaskInstanceRepository;
+import com.example.devsim.sandbox.application.SandboxCoordinator;
+import com.example.devsim.shared.error.ApiException;
+import com.example.devsim.shared.events.EventPublisher;
+import com.example.devsim.task.application.TaskCatalogService;
+import com.example.devsim.task.domain.StepDefinition;
+import com.example.devsim.task.domain.TaskDefinition;
+import com.example.devsim.task.infrastructure.TaskReleaseEntity;
+import com.example.devsim.task.infrastructure.TaskReleaseRepository;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Instance lifecycle commands and the aggregate read model for the workbench.
+ * State transitions always go through the centralized state machines; sandbox side
+ * effects happen outside DB transactions (async provisioner).
+ */
+@Service
+@Profile("!cli")
+public class TaskRuntimeService {
+
+    private final TaskInstanceRepository instances;
+    private final StepInstanceRepository steps;
+    private final CheckExecutionRepository executions;
+    private final TaskReleaseRepository releases;
+    private final TaskCatalogService catalog;
+    private final SandboxCoordinator sandboxCoordinator;
+    private final EventPublisher events;
+    private final org.springframework.context.ApplicationEventPublisher springEvents;
+
+    public TaskRuntimeService(TaskInstanceRepository instances, StepInstanceRepository steps,
+                              CheckExecutionRepository executions, TaskReleaseRepository releases,
+                              TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
+                              EventPublisher events,
+                              org.springframework.context.ApplicationEventPublisher springEvents) {
+        this.instances = instances;
+        this.steps = steps;
+        this.executions = executions;
+        this.releases = releases;
+        this.catalog = catalog;
+        this.sandboxCoordinator = sandboxCoordinator;
+        this.events = events;
+        this.springEvents = springEvents;
+    }
+
+    /** Idempotent start: same user + Idempotency-Key replays the original instance. */
+    @Transactional
+    public TaskInstanceView start(String userId, UUID releaseId, String idempotencyKey) {
+        if (idempotencyKey != null) {
+            var replay = instances.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+            if (replay.isPresent()) {
+                return getView(replay.get().getId(), userId);
+            }
+        }
+        TaskReleaseEntity release = releases.findById(releaseId)
+                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        TaskDefinition definition = catalog.loadDefinition(release);
+
+        TaskInstanceEntity instance = instances.save(new TaskInstanceEntity(
+                UUID.randomUUID(), userId, releaseId, TaskInstanceStatus.CREATED.name(), idempotencyKey));
+        for (StepDefinition step : definition.steps()) {
+            steps.save(new StepInstanceEntity(
+                    UUID.randomUUID(), instance.getId(), step.id(), StepStatus.LOCKED.name()));
+        }
+        transition(instance, TaskInstanceStatus.PROVISIONING);
+        events.publish("task_instance", instance.getId(), "sandbox-status",
+                Map.of("status", "PROVISIONING"));
+
+        // 事务提交后再触发异步 provision（@TransactionalEventListener AFTER_COMMIT），
+        // 避免异步线程读到未提交的实例行而静默跳过。
+        springEvents.publishEvent(new InstanceProvisioner.ProvisionRequestedEvent(instance.getId()));
+        return getView(instance.getId(), userId);
+    }
+
+    public TaskInstanceView getView(UUID instanceId, String userId) {
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        TaskReleaseEntity release = releases.findById(instance.getReleaseId())
+                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release missing for instance"));
+        TaskDefinition definition = catalog.loadDefinition(release);
+
+        List<StepInstanceEntity> stepRows = steps.findByTaskInstanceId(instanceId);
+        Map<String, StepInstanceEntity> byKey = new HashMap<>();
+        stepRows.forEach(s -> byKey.put(s.getStepKey(), s));
+
+        List<StepView> stepViews = definition.steps().stream().map(def -> {
+            StepInstanceEntity row = byKey.get(def.id());
+            List<CheckExecutionEntity> recent = row == null ? List.of()
+                    : executions.findByStepInstanceIdOrderByStartedAtDesc(row.getId());
+            CheckSummary latest = recent.stream().findFirst().map(e -> new CheckSummary(
+                    e.getId(), e.getCheckKey(), e.getStatus(), e.getSummary(), e.getEndedAt())).orElse(null);
+            return new StepView(def.id(), def.title(), def.objective(), def.instructions(),
+                    def.dependsOn() == null ? List.of() : def.dependsOn(),
+                    def.isOptional(),
+                    row == null ? "LOCKED" : row.getStatus(),
+                    row == null ? 0 : row.getAttemptCount(),
+                    latest);
+        }).toList();
+
+        String sandboxStatus = sandboxCoordinator.statusOf(instanceId)
+                .map(s -> s.getStatus()).orElse("REQUESTED");
+
+        return new TaskInstanceView(
+                instance.getId(), instance.getUserId(), release.getId(),
+                definition.metadata().id(), definition.metadata().title(), definition.metadata().version(),
+                instance.getStatus(), sandboxStatus,
+                instance.getStartedAt(), instance.getCompletedAt(), instance.getExpiresAt(),
+                stepViews);
+    }
+
+    @Transactional
+    public TaskInstanceView terminate(UUID instanceId, String userId) {
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        transition(instance, TaskInstanceStatus.TERMINATED);
+        events.publish("task_instance", instanceId, "sandbox-status", Map.of("status", "TERMINATED"));
+        // Docker side effects outside the transaction.
+        sandboxCoordinator.destroy(instanceId);
+        return getView(instanceId, userId);
+    }
+
+    /**
+     * Task-level reset: terminate the current instance and provision a fresh one of the
+     * same release (doc: expired/reset instances are rebuilt, never rolled back in place).
+     * Returns the NEW instance id.
+     */
+    @Transactional
+    public TaskInstanceView reset(UUID instanceId, String userId) {
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        UUID releaseId = instance.getReleaseId();
+        // COMPLETED/EXPIRED 的实例仍持有沙箱资源，reset 必须先回收；只有已 TERMINATED 才跳过。
+        if (TaskInstanceStatus.valueOf(instance.getStatus()) != TaskInstanceStatus.TERMINATED) {
+            transition(instance, TaskInstanceStatus.TERMINATED);
+            sandboxCoordinator.destroy(instanceId);
+        }
+        return start(userId, releaseId, null);
+    }
+
+    TaskInstanceEntity loadOwned(UUID instanceId, String userId) {
+        TaskInstanceEntity instance = instances.findById(instanceId)
+                .orElseThrow(() -> ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId));
+        if (userId != null && !instance.getUserId().equals(userId)) {
+            throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
+        }
+        return instance;
+    }
+
+    void transition(TaskInstanceEntity instance, TaskInstanceStatus to) {
+        TaskInstanceStatus from = TaskInstanceStatus.valueOf(instance.getStatus());
+        try {
+            TaskInstanceStateMachine.assertTransition(from, to);
+        } catch (TaskInstanceStateMachine.IllegalStateTransitionException e) {
+            throw ApiException.conflict(e.getMessage(), Map.of("currentStatus", from.name()));
+        }
+        instance.transitionTo(to.name());
+        instances.save(instance);
+    }
+
+    public record StepView(String stepId, String title, String objective, String instructions,
+                           List<String> dependsOn, boolean optional, String status, int attemptCount,
+                           CheckSummary latestCheck) {
+    }
+
+    public record CheckSummary(UUID executionId, String checkKey, String status, String summary,
+                               java.time.Instant endedAt) {
+    }
+
+    public record TaskInstanceView(UUID instanceId, String userId, UUID releaseId,
+                                   String taskKey, String taskTitle, String taskVersion,
+                                   String status, String sandboxStatus,
+                                   java.time.Instant startedAt, java.time.Instant completedAt,
+                                   java.time.Instant expiresAt, List<StepView> steps) {
+    }
+}

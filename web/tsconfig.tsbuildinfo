@@ -1,0 +1,1 @@
+{"root":["./src/main.tsx","./src/api/client.ts","./src/api/types.ts","./src/components/confirmdialog.tsx","./src/components/feedbackpanel.tsx","./src/components/stepssidebar.tsx","./src/components/terminalview.tsx","./src/hooks/usetaskevents.ts","./src/pages/catalogpage.tsx","./src/pages/labpage.tsx"],"version":"5.9.3"}

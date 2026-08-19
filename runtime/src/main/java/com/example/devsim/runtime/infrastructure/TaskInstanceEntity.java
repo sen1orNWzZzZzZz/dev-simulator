@@ -1,0 +1,92 @@
+package com.example.devsim.runtime.infrastructure;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "task_instance")
+public class TaskInstanceEntity {
+
+    @Id
+    private UUID id;
+
+    @Column(name = "user_id", nullable = false)
+    private String userId;
+
+    @Column(name = "release_id", nullable = false)
+    private UUID releaseId;
+
+    @Column(name = "sandbox_id")
+    private UUID sandboxId;
+
+    /** CREATED / PROVISIONING / RUNNING / BLOCKED / COMPLETED / EXPIRED / TERMINATED */
+    @Column(nullable = false)
+    private String status;
+
+    @Column(name = "idempotency_key")
+    private String idempotencyKey;
+
+    @Column(name = "started_at")
+    private Instant startedAt;
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
+
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
+    @Version
+    @Column(name = "lock_version", nullable = false)
+    private long lockVersion;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt = Instant.now();
+
+    protected TaskInstanceEntity() {
+    }
+
+    public TaskInstanceEntity(UUID id, String userId, UUID releaseId, String status, String idempotencyKey) {
+        this.id = id;
+        this.userId = userId;
+        this.releaseId = releaseId;
+        this.status = status;
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public UUID getId() { return id; }
+    public String getUserId() { return userId; }
+    public UUID getReleaseId() { return releaseId; }
+    public UUID getSandboxId() { return sandboxId; }
+    public String getStatus() { return status; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public Instant getStartedAt() { return startedAt; }
+    public Instant getCompletedAt() { return completedAt; }
+    public Instant getExpiresAt() { return expiresAt; }
+    public Instant getCreatedAt() { return createdAt; }
+
+    public void transitionTo(String newStatus) {
+        this.status = newStatus;
+        this.updatedAt = Instant.now();
+    }
+
+    public void markRunning(UUID sandboxId, Instant expiresAt) {
+        transitionTo("RUNNING");
+        this.sandboxId = sandboxId;
+        this.startedAt = Instant.now();
+        this.expiresAt = expiresAt;
+    }
+
+    public void markCompleted() {
+        transitionTo("COMPLETED");
+        this.completedAt = Instant.now();
+    }
+}

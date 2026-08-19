@@ -1,19 +1,32 @@
 package com.example.devsim.task.application;
 
+import com.example.devsim.checker.domain.CheckerRegistry;
+import com.example.devsim.checker.infrastructure.CommandExistsChecker;
+import com.example.devsim.checker.infrastructure.FileContentChecker;
+import com.example.devsim.checker.infrastructure.FileExistsChecker;
+import com.example.devsim.checker.infrastructure.HttpRequestChecker;
+import com.example.devsim.checker.infrastructure.PortListeningChecker;
+import com.example.devsim.checker.infrastructure.ProcessRunningChecker;
+import com.example.devsim.checker.infrastructure.RedisCommandChecker;
+import com.example.devsim.checker.infrastructure.RedisConfigChecker;
 import com.example.devsim.shared.error.ValidationIssue;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+/** 校验管线测试：直接组装组件，无需 Spring 上下文（纯协议层）。 */
 class TaskPackageValidatorTest {
 
-    @Autowired
-    private TaskPackageValidator validator;
+    private final TaskPackageValidator validator = new TaskPackageValidator(
+            new TaskYamlLoader(),
+            new TaskSchemaValidator(),
+            new TaskSemanticValidator(new CheckerRegistry(List.of(
+                    new CommandExistsChecker(), new FileExistsChecker(), new FileContentChecker(),
+                    new ProcessRunningChecker(), new PortListeningChecker(), new HttpRequestChecker(),
+                    new RedisCommandChecker(), new RedisConfigChecker()))));
 
     private static final String VALID_MINIMAL = """
             apiVersion: simulator.dev/v1alpha1

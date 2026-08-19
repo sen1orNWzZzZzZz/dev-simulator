@@ -15,8 +15,9 @@ class TaskInstanceStateMachineTest {
             TaskInstanceStatus.PROVISIONING, Set.of(TaskInstanceStatus.RUNNING, TaskInstanceStatus.BLOCKED, TaskInstanceStatus.TERMINATED),
             TaskInstanceStatus.RUNNING, Set.of(TaskInstanceStatus.COMPLETED, TaskInstanceStatus.EXPIRED, TaskInstanceStatus.BLOCKED, TaskInstanceStatus.TERMINATED),
             TaskInstanceStatus.BLOCKED, Set.of(TaskInstanceStatus.RUNNING, TaskInstanceStatus.TERMINATED),
-            TaskInstanceStatus.COMPLETED, Set.of(),
-            TaskInstanceStatus.EXPIRED, Set.of(),
+            // 完成/到期后必须允许 TERMINATED 以回收沙箱资源
+            TaskInstanceStatus.COMPLETED, Set.of(TaskInstanceStatus.TERMINATED),
+            TaskInstanceStatus.EXPIRED, Set.of(TaskInstanceStatus.TERMINATED),
             TaskInstanceStatus.TERMINATED, Set.of());
 
     @Test
@@ -32,12 +33,22 @@ class TaskInstanceStateMachineTest {
 
     @Test
     void terminalStatesAreAbsorbing() {
-        for (TaskInstanceStatus terminal : new TaskInstanceStatus[]{TaskInstanceStatus.COMPLETED, TaskInstanceStatus.EXPIRED, TaskInstanceStatus.TERMINATED}) {
+        // COMPLETED/EXPIRED 只能走向 TERMINATED（资源回收），TERMINATED 完全吸收。
+        for (TaskInstanceStatus terminal : new TaskInstanceStatus[]{TaskInstanceStatus.COMPLETED, TaskInstanceStatus.EXPIRED}) {
             assertThat(terminal.isTerminal()).isTrue();
             for (TaskInstanceStatus to : TaskInstanceStatus.values()) {
-                assertThatThrownBy(() -> TaskInstanceStateMachine.assertTransition(terminal, to))
-                        .isInstanceOf(TaskInstanceStateMachine.IllegalStateTransitionException.class);
+                if (to == TaskInstanceStatus.TERMINATED) {
+                    assertThat(TaskInstanceStateMachine.assertTransition(terminal, to))
+                            .isEqualTo(TaskInstanceStatus.TERMINATED);
+                } else {
+                    assertThatThrownBy(() -> TaskInstanceStateMachine.assertTransition(terminal, to))
+                            .isInstanceOf(TaskInstanceStateMachine.IllegalStateTransitionException.class);
+                }
             }
+        }
+        for (TaskInstanceStatus to : TaskInstanceStatus.values()) {
+            assertThatThrownBy(() -> TaskInstanceStateMachine.assertTransition(TaskInstanceStatus.TERMINATED, to))
+                    .isInstanceOf(TaskInstanceStateMachine.IllegalStateTransitionException.class);
         }
     }
 }

@@ -1,0 +1,148 @@
+package com.example.devsim.runtime.application;
+
+import com.example.devsim.runtime.domain.StepStatus;
+import com.example.devsim.runtime.domain.TaskInstanceStatus;
+import com.example.devsim.runtime.infrastructure.StepInstanceEntity;
+import com.example.devsim.runtime.infrastructure.StepInstanceRepository;
+import com.example.devsim.runtime.infrastructure.TaskInstanceEntity;
+import com.example.devsim.runtime.infrastructure.TaskInstanceRepository;
+import com.example.devsim.sandbox.application.SandboxCoordinator;
+import com.example.devsim.sandbox.domain.ProvisionRequest;
+import com.example.devsim.sandbox.domain.SandboxHandle;
+import com.example.devsim.shared.events.EventPublisher;
+import com.example.devsim.shared.time.SimpleDuration;
+import com.example.devsim.task.application.TaskCatalogService;
+import com.example.devsim.task.domain.EnvironmentSpec;
+import com.example.devsim.task.domain.TaskDefinition;
+import com.example.devsim.task.infrastructure.TaskDefinitionRepository;
+import com.example.devsim.task.infrastructure.TaskReleaseEntity;
+import com.example.devsim.task.infrastructure.TaskReleaseRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Component;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Runs sandbox provisioning off the request thread. On success the instance moves
+ * PROVISIONING → RUNNING and dependency-free steps unlock; on failure → BLOCKED.
+ * No DB transaction is held across Docker calls.
+ */
+@Component
+@Profile("!cli")
+public class InstanceProvisioner {
+
+    private static final Logger log = LoggerFactory.getLogger(InstanceProvisioner.class);
+
+    private final TaskInstanceRepository instances;
+    private final StepInstanceRepository steps;
+    private final TaskReleaseRepository releases;
+    private final TaskDefinitionRepository definitions;
+    private final TaskCatalogService catalog;
+    private final SandboxCoordinator sandboxCoordinator;
+    private final EventPublisher events;
+
+    public InstanceProvisioner(TaskInstanceRepository instances, StepInstanceRepository steps,
+                               TaskReleaseRepository releases, TaskDefinitionRepository definitions,
+                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
+                               EventPublisher events) {
+        this.instances = instances;
+        this.steps = steps;
+        this.releases = releases;
+        this.definitions = definitions;
+        this.catalog = catalog;
+        this.sandboxCoordinator = sandboxCoordinator;
+        this.events = events;
+    }
+
+    /** Fired by TaskRuntimeService inside the start transaction; consumed AFTER_COMMIT. */
+    public record ProvisionRequestedEvent(UUID instanceId) {
+    }
+
+    @Async
+    @org.springframework.transaction.event.TransactionalEventListener(
+            phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
+    public void onProvisionRequested(ProvisionRequestedEvent event) {
+        provisionAsync(event.instanceId());
+    }
+
+    public void provisionAsync(UUID instanceId) {
+        TaskInstanceEntity instance = instances.findById(instanceId).orElse(null);
+        if (instance == null || !TaskInstanceStatus.PROVISIONING.name().equals(instance.getStatus())) {
+            return; // terminated meanwhile or replayed
+        }
+        try {
+            TaskReleaseEntity release = releases.findById(instance.getReleaseId()).orElseThrow();
+            TaskDefinition def = catalog.loadDefinition(release);
+            String packageDir = definitions.findById(release.getTaskDefinitionId())
+                    .map(d -> d.getPackageDir()).orElse(null);
+
+            SandboxHandle handle = sandboxCoordinator.provision(instanceId, toProvisionRequest(instanceId, def, packageDir));
+
+            UUID sandboxRowId = sandboxCoordinator.statusOf(instanceId)
+                    .map(com.example.devsim.sandbox.infrastructure.SandboxInstanceEntity::getId)
+                    .orElseThrow(() -> new IllegalStateException("sandbox row missing after provision"));
+            instance.markRunning(sandboxRowId, leaseExpiresAt(def));
+            instances.save(instance);
+
+            unlockRootSteps(instanceId, def);
+            events.publish("task_instance", instanceId, "sandbox-status", Map.of("status", "RUNNING"));
+            log.info("Instance {} RUNNING", instanceId);
+        } catch (Exception e) {
+            log.error("Provision failed for instance {}: {}", instanceId, e.getMessage());
+            instance.transitionTo(TaskInstanceStatus.BLOCKED.name());
+            instances.save(instance);
+            events.publish("task_instance", instanceId, "sandbox-status",
+                    Map.of("status", "BLOCKED", "reason", String.valueOf(e.getMessage())));
+        }
+    }
+
+    private ProvisionRequest toProvisionRequest(UUID instanceId, TaskDefinition def, String packageDir) {
+        EnvironmentSpec env = def.environment();
+        String containerPath = env.workspace() != null && env.workspace().path() != null
+                ? env.workspace().path() : "/workspace";
+        String starterHostPath = null;
+        if (packageDir != null && env.workspace() != null && env.workspace().template() != null) {
+            starterHostPath = Path.of(packageDir).resolve(env.workspace().template()).toString();
+        }
+        Duration lease = env.sandbox().timeout() != null
+                ? SimpleDuration.parse(env.sandbox().timeout()) : Duration.ofMinutes(45);
+        return new ProvisionRequest(
+                UUID.randomUUID().toString(),
+                instanceId.toString(),
+                env.sandbox().image(),
+                new ProvisionRequest.ResourceLimit(env.sandbox().cpu(), env.sandbox().memory(), env.sandbox().pids()),
+                new ProvisionRequest.WorkspaceMount(starterHostPath, containerPath),
+                env.network() == null ? new ProvisionRequest.NetworkPolicy("none", List.of())
+                        : new ProvisionRequest.NetworkPolicy(env.network().outbound(),
+                                env.network().allowDomains() == null ? List.of() : env.network().allowDomains()),
+                env.variables() == null ? Map.of() : env.variables(),
+                lease);
+    }
+
+    private void unlockRootSteps(UUID instanceId, TaskDefinition def) {
+        List<StepInstanceEntity> rows = steps.findByTaskInstanceId(instanceId);
+        for (var stepDef : def.steps()) {
+            if (stepDef.dependsOn() == null || stepDef.dependsOn().isEmpty()) {
+                rows.stream().filter(r -> r.getStepKey().equals(stepDef.id())).findFirst()
+                        .ifPresent(row -> {
+                            row.setStatus(StepStatus.AVAILABLE.name());
+                            steps.save(row);
+                            events.publish("task_instance", instanceId, "step-status",
+                                    Map.of("stepId", stepDef.id(), "status", "AVAILABLE"));
+                        });
+            }
+        }
+    }
+
+    private java.time.Instant leaseExpiresAt(TaskDefinition def) {
+        String timeout = def.environment().sandbox().timeout();
+        return timeout == null ? null : java.time.Instant.now().plus(SimpleDuration.parse(timeout));
+    }
+}

@@ -2,9 +2,28 @@ spring:
   application:
     name: devsim-runtime
   main:
-    web-application-type: none
     banner-mode: "off"
+  datasource:
+    url: ${DEVSIM_DB_URL:jdbc:postgresql://localhost:5433/devsim}
+    username: ${DEVSIM_DB_USER:devsim}
+    password: ${DEVSIM_DB_PASSWORD:devsim}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+
+server:
+  port: ${DEVSIM_PORT:18090}
+
+devsim:
+  docker-host: ${DOCKER_HOST:npipe:////./pipe/docker_engine}
+  workspace-root: ${DEVSIM_WORKSPACE_ROOT:instance-workspaces}
+  # M1 单用户占位（认证模型 M2 落地）
+  default-user: student-1
 
 logging:
   level:
-    root: warn
+    root: info
+    com.example.devsim: info

@@ -17,8 +17,9 @@ public final class TaskInstanceStateMachine {
         ALLOWED.put(TaskInstanceStatus.PROVISIONING, Set.of(TaskInstanceStatus.RUNNING, TaskInstanceStatus.BLOCKED, TaskInstanceStatus.TERMINATED));
         ALLOWED.put(TaskInstanceStatus.RUNNING, Set.of(TaskInstanceStatus.COMPLETED, TaskInstanceStatus.EXPIRED, TaskInstanceStatus.BLOCKED, TaskInstanceStatus.TERMINATED));
         ALLOWED.put(TaskInstanceStatus.BLOCKED, Set.of(TaskInstanceStatus.RUNNING, TaskInstanceStatus.TERMINATED));
-        ALLOWED.put(TaskInstanceStatus.COMPLETED, Set.of());
-        ALLOWED.put(TaskInstanceStatus.EXPIRED, Set.of());
+        // COMPLETED/EXPIRED 后沙箱资源仍需回收，TERMINATED 是资源释放后的真正终态（docs 前端亦允许随时终止）。
+        ALLOWED.put(TaskInstanceStatus.COMPLETED, Set.of(TaskInstanceStatus.TERMINATED));
+        ALLOWED.put(TaskInstanceStatus.EXPIRED, Set.of(TaskInstanceStatus.TERMINATED));
         ALLOWED.put(TaskInstanceStatus.TERMINATED, Set.of());
     }
 
