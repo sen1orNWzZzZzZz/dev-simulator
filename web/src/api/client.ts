@@ -15,11 +15,30 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** 不透明 token 会话（M2）：与后端 auth_session 表对应，12h TTL。 */
+const TOKEN_KEY = 'devsim.token';
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
+export const setToken = (token: string) => localStorage.setItem(TOKEN_KEY, token);
+export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
   const resp = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers ?? {}),
+    },
     ...init,
   });
+  if (resp.status === 401 && !path.startsWith('/api/auth/login')) {
+    // 会话过期/无效：清 token 回登录页（避免各页面各自处理）
+    clearToken();
+    if (!location.pathname.startsWith('/login')) {
+      location.assign('/login');
+    }
+  }
   const body = await resp.json();
   if (!resp.ok) {
     const err = body as ErrorEnvelope;

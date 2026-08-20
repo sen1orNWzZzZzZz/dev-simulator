@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
+import { getToken } from '../api/client';
 import type { TaskEvent } from '../api/types';
 
 /**
@@ -21,7 +22,7 @@ export function useTaskEvents(instanceId: string | undefined) {
 
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const token = localStorage.getItem('devsim.token') ?? '';
+      const token = getToken() ?? '';
       ws = new WebSocket(`${proto}://${location.host}/ws/task-events/${instanceId}?token=${encodeURIComponent(token)}`);
       ws.onopen = () => {
         retryMs = 1000;

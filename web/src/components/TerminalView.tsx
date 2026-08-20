@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { getToken } from '../api/client';
 import '@xterm/xterm/css/xterm.css';
 
 type ConnState = 'connecting' | 'connected' | 'reconnecting' | 'locked';
@@ -47,7 +48,7 @@ export function TerminalView({ instanceId, active }: { instanceId: string; activ
       if (disposed) return;
       setState(retryMs === 1000 ? 'connecting' : 'reconnecting');
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const token = localStorage.getItem('devsim.token') ?? '';
+      const token = getToken() ?? '';
       ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${instanceId}?token=${encodeURIComponent(token)}`);
       ws.binaryType = 'arraybuffer';
 
