@@ -8,6 +8,10 @@ import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { LabPage } from './pages/LabPage';
+import { MyTasksPage } from './pages/authoring/MyTasksPage';
+import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
+import { ReleaseReviewPage } from './pages/admin/ReleaseReviewPage';
+import { TaskVersionsPage } from './pages/admin/TaskVersionsPage';
 import './theme.css';
 
 const queryClient = new QueryClient({
@@ -24,6 +28,18 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route element={<RequireRole><AppLayout /></RequireRole>}>
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/lab/:instanceId" element={<LabPage />} />
+              <Route path="/authoring/tasks" element={
+                <RequireRole roles={['TASK_AUTHOR']}><MyTasksPage /></RequireRole>
+              } />
+              <Route path="/admin/review" element={
+                <RequireRole roles={['TASK_REVIEWER', 'PLATFORM_ADMIN']}><ReviewQueuePage /></RequireRole>
+              } />
+              <Route path="/admin/review/:releaseId" element={
+                <RequireRole roles={['TASK_REVIEWER', 'PLATFORM_ADMIN']}><ReleaseReviewPage /></RequireRole>
+              } />
+              <Route path="/admin/versions" element={
+                <RequireRole roles={['TASK_AUTHOR', 'TASK_REVIEWER', 'PLATFORM_ADMIN']}><TaskVersionsPage /></RequireRole>
+              } />
             </Route>
             <Route path="*" element={<Navigate to="/catalog" replace />} />
           </Routes>

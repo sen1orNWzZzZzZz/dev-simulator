@@ -1,5 +1,6 @@
 import type {
-  CatalogEntry, StepCheckOutcome, TaskInstanceView,
+  CatalogEntry, DefinitionView, ImportResult, ReleaseView, ReviewDetail,
+  StepCheckOutcome, TaskInstanceView,
 } from './types';
 
 interface Envelope<T> { data: T; requestId: string; timestamp: string }
@@ -70,4 +71,44 @@ export const api = {
 
   terminateInstance: (instanceId: string) =>
     request<TaskInstanceView>(`/api/task-instances/${instanceId}/terminate`, { method: 'POST' }),
+
+  renewInstance: (instanceId: string, minutes?: number) =>
+    request<TaskInstanceView>(`/api/task-instances/${instanceId}/renew`, {
+      method: 'POST',
+      body: JSON.stringify(minutes != null ? { minutes } : {}),
+    }),
+
+  /* ---- M2 评审/发布（docs §9.1） ---- */
+
+  importPackage: (dir: string) =>
+    request<ImportResult>('/api/admin/task-packages/import', {
+      method: 'POST',
+      body: JSON.stringify({ dir }),
+    }),
+
+  adminDefinitions: () => request<DefinitionView[]>('/api/admin/definitions'),
+
+  definitionReleases: (taskKey: string) =>
+    request<ReleaseView[]>(`/api/admin/definitions/${encodeURIComponent(taskKey)}/releases`),
+
+  reviewDetail: (releaseId: string) =>
+    request<ReviewDetail>(`/api/admin/releases/${releaseId}/review-detail`),
+
+  submitRelease: (releaseId: string) =>
+    request<ReleaseView>(`/api/admin/releases/${releaseId}/submit`, { method: 'POST' }),
+
+  approveRelease: (releaseId: string) =>
+    request<ReleaseView>(`/api/admin/releases/${releaseId}/approve`, { method: 'POST' }),
+
+  rejectRelease: (releaseId: string, reason: string) =>
+    request<ReleaseView>(`/api/admin/releases/${releaseId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  deprecateDefinition: (taskKey: string) =>
+    request<null>(`/api/admin/definitions/${encodeURIComponent(taskKey)}/deprecate`, { method: 'POST' }),
+
+  archiveDefinition: (taskKey: string) =>
+    request<null>(`/api/admin/definitions/${encodeURIComponent(taskKey)}/archive`, { method: 'POST' }),
 };

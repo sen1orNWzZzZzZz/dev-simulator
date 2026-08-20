@@ -82,3 +82,71 @@ export interface TaskEvent {
   type: 'step-status' | 'check-result' | 'sandbox-status' | 'task-completed' | 'lease-warning';
   payload: Record<string, unknown>;
 }
+
+/* ---- M2 评审/发布（docs §9.1） ---- */
+
+export type ReleaseStatus =
+  | 'DRAFT' | 'VALIDATING' | 'TESTED' | 'PUBLISHED' | 'REJECTED' | 'DEPRECATED' | 'ARCHIVED';
+
+export interface ReleaseView {
+  releaseId: string;
+  version: string;
+  status: ReleaseStatus;
+  digest: string;
+  publishedAt?: string | null;
+  taskDefinitionId: string;
+}
+
+export interface DefinitionView {
+  taskKey: string;
+  title: string;
+  status: ReleaseStatus;
+  latestVersion: string;
+  updatedAt: string;
+}
+
+export interface CheckerChange {
+  checkRef: string;
+  kind: 'ADDED' | 'REMOVED' | 'TYPE_CHANGED';
+  fromType?: string | null;
+  toType?: string | null;
+}
+
+export interface FieldChange {
+  field: string;
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface CapabilityDiff {
+  checkerChanges: CheckerChange[];
+  envChanges: FieldChange[];
+}
+
+export interface ReviewRecord {
+  action: string;
+  actor: string;
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  comment?: string | null;
+  createdAt: string;
+}
+
+export interface ReviewDetail {
+  release: ReleaseView;
+  taskKey: string;
+  candidateYaml: string;
+  previousRelease?: ReleaseView | null;
+  previousYaml?: string | null;
+  capabilityDiff: CapabilityDiff;
+  risks: string[];
+  latestReportJson?: string | null;
+  records: ReviewRecord[];
+}
+
+export interface ImportResult {
+  releaseId: string;
+  digest: string;
+  reusedExisting: boolean;
+  status: ReleaseStatus;
+}
