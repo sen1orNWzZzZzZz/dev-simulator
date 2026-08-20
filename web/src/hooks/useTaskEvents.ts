@@ -21,7 +21,8 @@ export function useTaskEvents(instanceId: string | undefined) {
 
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      ws = new WebSocket(`${proto}://${location.host}/ws/task-events/${instanceId}`);
+      const token = localStorage.getItem('devsim.token') ?? '';
+      ws = new WebSocket(`${proto}://${location.host}/ws/task-events/${instanceId}?token=${encodeURIComponent(token)}`);
       ws.onopen = () => {
         retryMs = 1000;
         reconcile(); // 重连对账：不依赖 WS 期间的漏事件

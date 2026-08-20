@@ -52,6 +52,11 @@ public class TerminalWebSocketHandler extends AbstractWebSocketHandler {
             session.close(CloseStatus.NOT_ACCEPTABLE.withReason("instance not RUNNING"));
             return;
         }
+        if (!AuthHandshakeInterceptor.canOperate(session.getAttributes(), instance.get())) {
+            // 横向越权防护：终端是写通道，仅实例属主或平台管理员可连
+            session.close(CloseStatus.POLICY_VIOLATION.withReason("not the instance owner"));
+            return;
+        }
         Optional<SandboxHandle> handle = sandboxCoordinator.handleFor(instanceId);
         if (handle.isEmpty()) {
             session.close(CloseStatus.SERVER_ERROR.withReason("sandbox unavailable"));

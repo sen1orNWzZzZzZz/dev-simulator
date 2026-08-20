@@ -47,7 +47,8 @@ export function TerminalView({ instanceId, active }: { instanceId: string; activ
       if (disposed) return;
       setState(retryMs === 1000 ? 'connecting' : 'reconnecting');
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${instanceId}`);
+      const token = localStorage.getItem('devsim.token') ?? '';
+      ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${instanceId}?token=${encodeURIComponent(token)}`);
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
