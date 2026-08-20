@@ -36,10 +36,13 @@ public class TaskReleaseEntity {
     private String definitionJson;
 
     @Column(nullable = false)
-    private String status = "PUBLISHED";
+    private String status = "DRAFT";
 
-    @Column(name = "published_at", nullable = false)
-    private Instant publishedAt = Instant.now();
+    @Column(name = "published_at")
+    private Instant publishedAt;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt = Instant.now();
 
     protected TaskReleaseEntity() {
     }
@@ -62,4 +65,14 @@ public class TaskReleaseEntity {
     public String getDefinitionJson() { return definitionJson; }
     public String getStatus() { return status; }
     public Instant getPublishedAt() { return publishedAt; }
+
+    /** Status legality is judged by TaskReleaseStateMachine; callers record a task_review row. */
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public void markPublished() {
+        this.status = "PUBLISHED";
+        this.publishedAt = Instant.now();
+    }
 }

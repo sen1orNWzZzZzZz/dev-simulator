@@ -70,6 +70,11 @@ public class TaskRuntimeService {
         }
         TaskReleaseEntity release = releases.findById(releaseId)
                 .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        // docs §9.1：只有 PUBLISHED 版本可启动；DEPRECATED 历史实例继续运行但默认不再新建
+        if (!"PUBLISHED".equals(release.getStatus())) {
+            throw ApiException.conflict("Release is not PUBLISHED",
+                    Map.of("currentStatus", release.getStatus()));
+        }
         TaskDefinition definition = catalog.loadDefinition(release);
 
         TaskInstanceEntity instance = instances.save(new TaskInstanceEntity(

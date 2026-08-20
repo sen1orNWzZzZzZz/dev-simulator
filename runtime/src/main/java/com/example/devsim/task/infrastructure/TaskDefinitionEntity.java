@@ -54,9 +54,16 @@ public class TaskDefinitionEntity {
     public String getStatus() { return status; }
     public String getLatestVersion() { return latestVersion; }
     public String getPackageDir() { return packageDir; }
+    public Instant getUpdatedAt() { return updatedAt; }
 
     public void setPackageDir(String packageDir) {
         this.packageDir = packageDir;
+        this.updatedAt = Instant.now();
+    }
+
+    /** Workflow status transitions are driven by TaskReviewService (docs §9.1). */
+    public void setStatus(String status) {
+        this.status = status;
         this.updatedAt = Instant.now();
     }
 

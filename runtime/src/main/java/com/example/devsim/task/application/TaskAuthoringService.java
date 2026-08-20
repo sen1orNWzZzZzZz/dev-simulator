@@ -3,10 +3,13 @@ package com.example.devsim.task.application;
 import com.example.devsim.shared.error.ApiException;
 import com.example.devsim.shared.error.TaskValidationException;
 import com.example.devsim.task.domain.TaskDefinition;
+import com.example.devsim.task.domain.TaskReleaseStateMachine;
 import com.example.devsim.task.infrastructure.TaskDefinitionEntity;
 import com.example.devsim.task.infrastructure.TaskDefinitionRepository;
 import com.example.devsim.task.infrastructure.TaskReleaseEntity;
 import com.example.devsim.task.infrastructure.TaskReleaseRepository;
+import com.example.devsim.task.infrastructure.TaskReviewEntity;
+import com.example.devsim.task.infrastructure.TaskReviewRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.context.annotation.Profile;
@@ -21,9 +24,9 @@ import java.util.HexFormat;
 import java.util.UUID;
 
 /**
- * M1 authoring flow: validate → digest → publish. The review/approval flow from the
- * management platform arrives in M2; publish here is direct but still immutable —
- * the same digest always maps to the same release and versions cannot be overwritten.
+ * M2 authoring flow: validate → digest → DRAFT candidate + IMPORT audit row.
+ * Publishing is a separate reviewed action in TaskReviewService (docs §9.1);
+ * the same digest always maps to the same immutable release row.
  */
 @Service
 @Profile("!cli")
@@ -33,20 +36,22 @@ public class TaskAuthoringService {
     private final TaskYamlLoader loader;
     private final TaskDefinitionRepository definitions;
     private final TaskReleaseRepository releases;
+    private final TaskReviewRepository reviews;
     private final ObjectMapper objectMapper;
 
     public TaskAuthoringService(TaskPackageValidator validator, TaskYamlLoader loader,
                                 TaskDefinitionRepository definitions, TaskReleaseRepository releases,
-                                ObjectMapper objectMapper) {
+                                TaskReviewRepository reviews, ObjectMapper objectMapper) {
         this.validator = validator;
         this.loader = loader;
         this.definitions = definitions;
         this.releases = releases;
+        this.reviews = reviews;
         this.objectMapper = objectMapper;
     }
 
     @Transactional
-    public ImportResult importAndPublish(Path packageDir) {
+    public ImportResult importPackage(Path packageDir, String actor) {
         ValidationReport report = validator.validatePackage(packageDir);
         if (!report.isValid()) {
             throw new TaskValidationException(report.issues());
@@ -58,7 +63,17 @@ public class TaskAuthoringService {
 
             var existing = releases.findByDigest(digest);
             if (existing.isPresent()) {
-                return new ImportResult(existing.get().getId(), existing.get().getDigest(), true);
+                TaskReleaseEntity release = existing.get();
+                if ("REJECTED".equals(release.getStatus())) {
+                    // 驳回后同内容重新导入：复位为 DRAFT 候选，允许再次提交评审
+                    TaskReleaseStateMachine.assertTransition(
+                            TaskReleaseStateMachine.Status.REJECTED, TaskReleaseStateMachine.Status.DRAFT);
+                    release.setStatus("DRAFT");
+                    releases.save(release);
+                    recordReview(release.getId(), "IMPORT", actor, "REJECTED", "DRAFT",
+                            "Re-import of rejected candidate", null);
+                }
+                return new ImportResult(release.getId(), release.getDigest(), true, release.getStatus());
             }
 
             JsonNode tree = loader.readTree(yaml);
@@ -69,18 +84,22 @@ public class TaskAuthoringService {
                     .orElseGet(() -> definitions.save(new TaskDefinitionEntity(
                             UUID.randomUUID(), taskKey, def.metadata().title(), "DRAFT")));
             definition.setPackageDir(packageDir.toAbsolutePath().normalize().toString());
+            // 已有发布版本的 definition 保持 PUBLISHED；REJECTED 的任务被重新导入时回到 DRAFT
+            if ("REJECTED".equals(definition.getStatus())) {
+                definition.setStatus("DRAFT");
+            }
+            definitions.save(definition);
 
             if (releases.findByTaskDefinitionIdAndVersion(definition.getId(), def.metadata().version()).isPresent()) {
                 throw ApiException.badRequest("TASK_DEF_VERSION_EXISTS",
-                        "Version " + def.metadata().version() + " of task " + taskKey + " is already published");
+                        "Version " + def.metadata().version() + " of task " + taskKey + " already exists");
             }
 
             TaskReleaseEntity release = releases.save(new TaskReleaseEntity(
                     UUID.randomUUID(), definition.getId(), def.metadata().version(),
                     def.apiVersion(), digest, objectMapper.writeValueAsString(tree)));
-            definition.markPublished(def.metadata().version());
-            definitions.save(definition);
-            return new ImportResult(release.getId(), digest, false);
+            recordReview(release.getId(), "IMPORT", actor, "NEW", "DRAFT", "Imported " + packageDir, null);
+            return new ImportResult(release.getId(), digest, false, "DRAFT");
         } catch (ApiException | TaskValidationException e) {
             throw e;
         } catch (Exception e) {
@@ -90,11 +109,17 @@ public class TaskAuthoringService {
         }
     }
 
+    private void recordReview(UUID releaseId, String action, String actor,
+                              String from, String to, String comment, String reportJson) {
+        reviews.save(new TaskReviewEntity(UUID.randomUUID(), releaseId, action, actor,
+                from, to, comment, reportJson));
+    }
+
     private static String sha256(String content) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(content.getBytes(StandardCharsets.UTF_8)));
     }
 
-    public record ImportResult(UUID releaseId, String digest, boolean reusedExisting) {
+    public record ImportResult(UUID releaseId, String digest, boolean reusedExisting, String status) {
     }
 }

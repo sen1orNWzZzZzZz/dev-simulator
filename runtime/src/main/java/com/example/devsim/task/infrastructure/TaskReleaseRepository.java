@@ -13,4 +13,6 @@ public interface TaskReleaseRepository extends JpaRepository<TaskReleaseEntity, 
     Optional<TaskReleaseEntity> findByTaskDefinitionIdAndVersion(UUID taskDefinitionId, String version);
 
     List<TaskReleaseEntity> findByStatusOrderByPublishedAtDesc(String status);
+
+    List<TaskReleaseEntity> findByTaskDefinitionIdOrderByCreatedAtDesc(UUID taskDefinitionId);
 }

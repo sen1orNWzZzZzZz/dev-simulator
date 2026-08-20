@@ -2,6 +2,8 @@
 # M1 端到端验收：Redis 任务从零完成（docs §14.2 退出标准）
 # 前置：devsim-postgres 已启动、simulator/java-dev:21 镜像已构建、runtime jar 已运行。
 set -euo pipefail
+# Windows 下 python 文本 stdin 默认 GBK，会把 UTF-8 中文解码成乱码破坏 JSON
+export PYTHONIOENCODING=utf-8
 
 API=${API:-http://localhost:18090}
 # 服务端进程的工作目录不一定是仓库根目录，路径必须传绝对值（Windows 风格供 JVM 解析）
@@ -16,15 +18,29 @@ login() { curl -sf -X POST "$API/api/auth/login" -H 'Content-Type: application/j
   -d "{\"username\": \"$1\", \"password\": \"$2\"}" | json_get "['data']['token']"; }
 AUTHOR_TOKEN=$(login author author123)
 STUDENT_TOKEN=$(login student student123)
+REVIEWER_TOKEN=$(login reviewer reviewer123)
 AUTHOR_AUTH="Authorization: Bearer $AUTHOR_TOKEN"
 STUDENT_AUTH="Authorization: Bearer $STUDENT_TOKEN"
+REVIEWER_AUTH="Authorization: Bearer $REVIEWER_TOKEN"
 
-step "1. 导入并发布示例任务包"
+step "1. 导入示例任务包 + 评审发布（M2 起导入产生 DRAFT 候选）"
 IMPORT=$(curl -sf -X POST "$API/api/admin/task-packages/import" -H "$AUTHOR_AUTH" \
   -H 'Content-Type: application/json' -d "{\"dir\": \"$PKG_DIR\"}")
 echo "$IMPORT" | head -c 300; echo
 RELEASE_ID=$(echo "$IMPORT" | json_get "['data']['releaseId']")
-echo "releaseId=$RELEASE_ID"
+REL_STATUS=$(echo "$IMPORT" | json_get "['data']['status']")
+echo "releaseId=$RELEASE_ID status=$REL_STATUS"
+case "$REL_STATUS" in
+  PUBLISHED|DEPRECATED) echo "已有发布版本，直接复用" ;;
+  DRAFT)
+    curl -sf -X POST "$API/api/admin/releases/$RELEASE_ID/submit" -H "$AUTHOR_AUTH" >/dev/null
+    curl -sf -X POST "$API/api/admin/releases/$RELEASE_ID/approve" -H "$REVIEWER_AUTH" >/dev/null
+    echo "DRAFT → submit → approve 完成" ;;
+  TESTED)
+    curl -sf -X POST "$API/api/admin/releases/$RELEASE_ID/approve" -H "$REVIEWER_AUTH" >/dev/null
+    echo "TESTED → approve 完成" ;;
+  *) echo "意外的 release 状态: $REL_STATUS"; exit 1 ;;
+esac
 
 step "2. 目录包含该任务"
 curl -sf "$API/api/tasks" | python -c "import sys,json;d=json.load(sys.stdin)['data'];assert any(t['releaseId']=='$RELEASE_ID' for t in d),'task not in catalog';print('catalog OK,', len(d), 'task(s)')"
