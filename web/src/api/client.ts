@@ -26,12 +26,14 @@ export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const resp = await fetch(path, {
+    // 注意顺序：init 先展开，headers 最后合并——否则调用方自带的 headers
+    // （如 Idempotency-Key）会整体覆盖掉 Content-Type/Authorization
+    ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
   if (resp.status === 401 && !path.startsWith('/api/auth/login')) {
     // 会话过期/无效：清 token 回登录页（避免各页面各自处理）
