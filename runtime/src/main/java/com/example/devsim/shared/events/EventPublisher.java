@@ -6,6 +6,7 @@ import com.example.devsim.shared.outbox.OutboxEventRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -17,6 +18,7 @@ import java.util.UUID;
  * the outbox table is the future-proofing for an external publisher.
  */
 @Component
+@Profile("!cli") // CLI 模式无 JPA/DataSource，不装配
 public class EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(EventPublisher.class);

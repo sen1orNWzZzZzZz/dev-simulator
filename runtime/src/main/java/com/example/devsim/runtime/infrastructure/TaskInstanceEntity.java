@@ -41,6 +41,10 @@ public class TaskInstanceEntity {
     @Column(name = "expires_at")
     private Instant expiresAt;
 
+    /** M2: lease-warning 事件只发一次，重启不重复。 */
+    @Column(name = "lease_warning_sent", nullable = false)
+    private boolean leaseWarningSent;
+
     @Version
     @Column(name = "lock_version", nullable = false)
     private long lockVersion;
@@ -72,6 +76,18 @@ public class TaskInstanceEntity {
     public Instant getCompletedAt() { return completedAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getCreatedAt() { return createdAt; }
+    public boolean isLeaseWarningSent() { return leaseWarningSent; }
+
+    public void setLeaseWarningSent(boolean leaseWarningSent) {
+        this.leaseWarningSent = leaseWarningSent;
+        this.updatedAt = Instant.now();
+    }
+
+    /** M2 续租：expiresAt 由 TaskRuntimeService 按平台策略封顶后写入。 */
+    public void extendLease(Instant newExpiresAt) {
+        this.expiresAt = newExpiresAt;
+        this.updatedAt = Instant.now();
+    }
 
     public void transitionTo(String newStatus) {
         this.status = newStatus;
