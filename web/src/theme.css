@@ -47,3 +47,7 @@ button { font-family: var(--mono); cursor: pointer; }
   background: var(--panel); border: 1px solid var(--border); padding: 16px;
 }
 .muted { color: var(--muted); }
+
+/* M2 租约告警：倒计时 <5min 时红色脉冲 */
+.pulse { animation: devsim-pulse 1s ease-in-out infinite; }
+@keyframes devsim-pulse { 50% { opacity: .45; } }

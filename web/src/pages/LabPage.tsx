@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api } from '../api/client';
-import type { InstanceStatus, StepView } from '../api/types';
+import { api, ApiError } from '../api/client';
+import type { InstanceStatus, StepView, TaskEvent } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { FeedbackPanel } from '../components/FeedbackPanel';
 import { StepsSidebar } from '../components/StepsSidebar';
@@ -21,6 +21,7 @@ export function LabPage() {
   const queryClient = useQueryClient();
   const [selectedStep, setSelectedStep] = useState<StepView | null>(null);
   const [confirm, setConfirm] = useState<'reset' | 'terminate' | null>(null);
+  const [leaseWarning, setLeaseWarning] = useState<string | null>(null);
 
   const { data: view, isLoading, isError, error } = useQuery({
     queryKey: ['instance', instanceId],
@@ -29,7 +30,17 @@ export function LabPage() {
     refetchInterval: (q) =>
       q.state.data?.status === 'PROVISIONING' || q.state.data?.status === 'CREATED' ? 2000 : false,
   });
-  useTaskEvents(instanceId);
+  useTaskEvents(instanceId, (event: TaskEvent) => {
+    if (event.type === 'lease-warning') {
+      const seconds = event.payload.remainingSeconds as number | undefined;
+      setLeaseWarning(seconds != null
+        ? `租约即将到期（约 ${Math.max(1, Math.round(seconds / 60))} 分钟），请及时续期或保存工作。`
+        : '租约即将到期，请及时续期或保存工作。');
+    }
+    if (event.type === 'lease-renewed') {
+      setLeaseWarning(null); // 续租成功后撤销预警横幅
+    }
+  });
 
   // 自动选中第一个可操作步骤（步骤通过事件后自动展开新解锁的后继）
   useEffect(() => {
@@ -59,6 +70,13 @@ export function LabPage() {
       queryClient.invalidateQueries({ queryKey: ['instance', instanceId] });
     },
   });
+  const renew = useMutation({
+    mutationFn: () => api.renewInstance(instanceId!),
+    onSuccess: () => {
+      setLeaseWarning(null);
+      queryClient.invalidateQueries({ queryKey: ['instance', instanceId] });
+    },
+  });
 
   if (isLoading) return <div style={{ padding: 32 }} className="muted">加载实例…</div>;
   if (isError || !view) {
@@ -84,7 +102,12 @@ export function LabPage() {
         </span>
         <span className="badge"><span className="dot" />沙箱 {view.sandboxStatus}</span>
         {view.expiresAt && running && (
-          <span className="muted">租约至 {new Date(view.expiresAt).toLocaleTimeString()}</span>
+          <LeaseCountdown expiresAt={view.expiresAt} />
+        )}
+        {running && (
+          <button className="btn" onClick={() => renew.mutate()} disabled={renew.isPending}>
+            {renew.isPending ? '续期中…' : '续期'}
+          </button>
         )}
         <span style={{ flex: 1 }} />
         <span className="muted">进度 {passedRequired}/{totalRequired}</span>
@@ -100,6 +123,16 @@ export function LabPage() {
         </button>
       </header>
 
+      {leaseWarning && running && (
+        <div className="pulse" style={{ padding: '8px 16px', background: '#fbbf2415', color: 'var(--fail)' }}>
+          ⏳ {leaseWarning}
+        </div>
+      )}
+      {renew.isError && (
+        <div style={{ padding: '8px 16px', background: '#f8717115', color: 'var(--blocked)' }}>
+          续期失败：{(renew.error as ApiError).message}
+        </div>
+      )}
       {view.status === 'BLOCKED' && (
         <div style={{ padding: '8px 16px', background: '#f8717115', color: 'var(--blocked)' }}>
           环境异常（BLOCKED）。可尝试重置任务；持续失败请联系支持。
@@ -149,5 +182,31 @@ export function LabPage() {
         />
       )}
     </div>
+  );
+}
+
+/** 租约倒计时（每秒走表）；<5min 红色脉冲，到期后显示 00:00 等待回收事件。 */
+function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const remainingMs = Math.max(0, new Date(expiresAt).getTime() - Date.now());
+  const totalSeconds = Math.floor(remainingMs / 1000);
+  const hh = Math.floor(totalSeconds / 3600);
+  const mm = Math.floor((totalSeconds % 3600) / 60);
+  const ss = totalSeconds % 60;
+  const text = hh > 0
+    ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+    : `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  const urgent = remainingMs < 5 * 60 * 1000;
+
+  return (
+    <span className={urgent ? 'pulse' : undefined}
+          style={{ color: urgent ? 'var(--blocked)' : 'var(--muted)' }}>
+      租约剩余 {text}
+    </span>
   );
 }

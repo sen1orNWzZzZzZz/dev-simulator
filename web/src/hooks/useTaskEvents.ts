@@ -1,14 +1,18 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { getToken } from '../api/client';
 import type { TaskEvent } from '../api/types';
 
 /**
  * /ws/task-events/{instanceId} 订阅：事件驱动缓存失效/局部更新（前端文档 §4.2）。
  * 断线重连后主动拉取一次实例聚合视图对账。
+ * onEvent：除缓存失效外还需要消费事件的场景（如 lease-warning 横幅）。
  */
-export function useTaskEvents(instanceId: string | undefined) {
+export function useTaskEvents(instanceId: string | undefined, onEvent?: (event: TaskEvent) => void) {
   const queryClient = useQueryClient();
+  // 回调放进 ref，避免调用方每次渲染新建函数导致 WS 重连
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
 
   useEffect(() => {
     if (!instanceId) return;
@@ -37,6 +41,7 @@ export function useTaskEvents(instanceId: string | undefined) {
               queryClient.invalidateQueries({ queryKey: ['checks', instanceId, stepId] });
             }
           }
+          onEventRef.current?.(event);
           // 所有事件都使聚合视图失效（服务端状态为权威）
           reconcile();
         } catch {

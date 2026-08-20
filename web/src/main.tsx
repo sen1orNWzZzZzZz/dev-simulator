@@ -12,6 +12,8 @@ import { MyTasksPage } from './pages/authoring/MyTasksPage';
 import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
 import { ReleaseReviewPage } from './pages/admin/ReleaseReviewPage';
 import { TaskVersionsPage } from './pages/admin/TaskVersionsPage';
+import { InstancesPage } from './pages/admin/InstancesPage';
+import { InstanceDetailPage } from './pages/admin/InstanceDetailPage';
 import './theme.css';
 
 const queryClient = new QueryClient({
@@ -39,6 +41,12 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               } />
               <Route path="/admin/versions" element={
                 <RequireRole roles={['TASK_AUTHOR', 'TASK_REVIEWER', 'PLATFORM_ADMIN']}><TaskVersionsPage /></RequireRole>
+              } />
+              <Route path="/admin/instances" element={
+                <RequireRole roles={['INSTRUCTOR', 'PLATFORM_ADMIN']}><InstancesPage /></RequireRole>
+              } />
+              <Route path="/admin/instances/:instanceId" element={
+                <RequireRole roles={['INSTRUCTOR', 'PLATFORM_ADMIN']}><InstanceDetailPage /></RequireRole>
               } />
             </Route>
             <Route path="*" element={<Navigate to="/catalog" replace />} />

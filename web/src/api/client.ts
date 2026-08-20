@@ -1,6 +1,6 @@
 import type {
-  CatalogEntry, DefinitionView, ImportResult, ReleaseView, ReviewDetail,
-  StepCheckOutcome, TaskInstanceView,
+  CatalogEntry, DefinitionView, ImportResult, InstanceDetail, InstanceListItem,
+  ReleaseView, ReviewDetail, StepCheckOutcome, TaskInstanceView,
 } from './types';
 
 interface Envelope<T> { data: T; requestId: string; timestamp: string }
@@ -111,4 +111,14 @@ export const api = {
 
   archiveDefinition: (taskKey: string) =>
     request<null>(`/api/admin/definitions/${encodeURIComponent(taskKey)}/archive`, { method: 'POST' }),
+
+  /* ---- M2 实例观察（管理端） ---- */
+
+  adminInstances: () => request<InstanceListItem[]>('/api/admin/instances'),
+
+  adminInstanceDetail: (instanceId: string) =>
+    request<InstanceDetail>(`/api/admin/instances/${instanceId}`),
+
+  adminForceTerminate: (instanceId: string) =>
+    request<TaskInstanceView>(`/api/admin/instances/${instanceId}/force-terminate`, { method: 'POST' }),
 };

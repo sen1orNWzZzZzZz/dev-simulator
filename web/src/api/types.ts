@@ -79,7 +79,8 @@ export interface StepCheckOutcome {
 }
 
 export interface TaskEvent {
-  type: 'step-status' | 'check-result' | 'sandbox-status' | 'task-completed' | 'lease-warning';
+  type: 'step-status' | 'check-result' | 'sandbox-status' | 'task-completed'
+    | 'lease-warning' | 'lease-renewed';
   payload: Record<string, unknown>;
 }
 
@@ -149,4 +150,44 @@ export interface ImportResult {
   digest: string;
   reusedExisting: boolean;
   status: ReleaseStatus;
+}
+
+/* ---- M2 实例观察（管理端） ---- */
+
+export interface InstanceListItem {
+  instanceId: string;
+  userId: string;
+  releaseId: string;
+  taskKey?: string | null;
+  taskTitle?: string | null;
+  status: InstanceStatus;
+  sandboxStatus?: string | null;
+  startedAt?: string | null;
+  expiresAt?: string | null;
+  completedAt?: string | null;
+}
+
+export interface TimelineEntry {
+  eventType: string;
+  payloadJson: string;
+  occurredAt: string;
+}
+
+export interface EvidenceItem {
+  id: string;
+  checkExecutionId: string;
+  kind: string;
+  summary: string;
+  sensitivity: string;
+  redacted: boolean;
+}
+
+export interface InstanceDetail {
+  view: TaskInstanceView;
+  sandboxStatus?: string | null;
+  sandboxProvider?: string | null;
+  sandboxExternalRef?: string | null;
+  sandboxLeaseExpiresAt?: string | null;
+  timeline: TimelineEntry[];
+  evidence: EvidenceItem[];
 }
