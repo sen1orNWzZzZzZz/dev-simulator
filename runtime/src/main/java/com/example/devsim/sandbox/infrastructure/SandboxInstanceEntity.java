@@ -61,6 +61,11 @@ public class SandboxInstanceEntity {
     public String getExternalRef() { return externalRef; }
     public String getStatus() { return status; }
     public Instant getLeaseExpiresAt() { return leaseExpiresAt; }
+
+    /** M2 续租：仅更新租约到期时间。 */
+    public void setLeaseExpiresAt(Instant leaseExpiresAt) {
+        this.leaseExpiresAt = leaseExpiresAt;
+    }
     public String getResourceManifestJson() { return resourceManifestJson; }
 
     public void markReady(String externalRef, String manifestJson, Instant leaseExpiresAt) {

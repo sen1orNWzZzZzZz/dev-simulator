@@ -1,0 +1,33 @@
+apiVersion: simulator.dev/v1alpha1
+kind: Task
+metadata:
+  id: lease-timeout-test
+  version: 1.0.0
+  title: Lease Timeout Test
+  description: 临时验证包：2 分钟租约，观察预警与自动回收。
+  difficulty: beginner
+learning:
+  objectives:
+    - 验证租约预警与到期回收
+environment:
+  sandbox:
+    image: simulator/java-dev:21
+    cpu: "0.5"
+    memory: 256Mi
+    pids: 64
+    timeout: 2m
+  workspace:
+    path: /workspace
+steps:
+  - id: noop
+    title: 空步骤
+    objective: bash 可用即可
+    instructions: 无需任何操作。
+    completion:
+      all:
+        - check:
+            id: bash-exists
+            type: command.exists
+            params: { command: bash }
+completion:
+  requiredSteps: [noop]

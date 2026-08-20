@@ -83,9 +83,20 @@ public class TaskInstanceController {
         return ApiResponse.of(runtime.terminate(id, currentUser.require()), request);
     }
 
+    @PostMapping("/task-instances/{id}/renew")
+    public ApiResponse<TaskRuntimeService.TaskInstanceView> renew(
+            @PathVariable UUID id, @RequestBody(required = false) RenewRequest body,
+            HttpServletRequest request) {
+        return ApiResponse.of(
+                runtime.renew(id, currentUser.require(), body != null ? body.minutes() : null), request);
+    }
+
     public record StartRequest(UUID releaseId) {
     }
 
     public record CheckRequest(String commandId) {
+    }
+
+    public record RenewRequest(Integer minutes) {
     }
 }

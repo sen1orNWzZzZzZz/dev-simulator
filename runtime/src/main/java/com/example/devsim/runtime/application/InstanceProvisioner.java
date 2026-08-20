@@ -103,6 +103,14 @@ public class InstanceProvisioner {
         }
     }
 
+    /** M2: 任务未声明 sandbox.timeout 时的统一默认租约（两处计算共用，避免双轨不一致）。 */
+    static final Duration DEFAULT_LEASE = Duration.ofMinutes(45);
+
+    static Duration leaseOf(TaskDefinition def) {
+        String timeout = def.environment().sandbox().timeout();
+        return timeout == null ? DEFAULT_LEASE : SimpleDuration.parse(timeout);
+    }
+
     private ProvisionRequest toProvisionRequest(UUID instanceId, TaskDefinition def, String packageDir) {
         EnvironmentSpec env = def.environment();
         String containerPath = env.workspace() != null && env.workspace().path() != null
@@ -111,8 +119,6 @@ public class InstanceProvisioner {
         if (packageDir != null && env.workspace() != null && env.workspace().template() != null) {
             starterHostPath = Path.of(packageDir).resolve(env.workspace().template()).toString();
         }
-        Duration lease = env.sandbox().timeout() != null
-                ? SimpleDuration.parse(env.sandbox().timeout()) : Duration.ofMinutes(45);
         return new ProvisionRequest(
                 UUID.randomUUID().toString(),
                 instanceId.toString(),
@@ -123,7 +129,7 @@ public class InstanceProvisioner {
                         : new ProvisionRequest.NetworkPolicy(env.network().outbound(),
                                 env.network().allowDomains() == null ? List.of() : env.network().allowDomains()),
                 env.variables() == null ? Map.of() : env.variables(),
-                lease);
+                leaseOf(def));
     }
 
     private void unlockRootSteps(UUID instanceId, TaskDefinition def) {
@@ -142,7 +148,6 @@ public class InstanceProvisioner {
     }
 
     private java.time.Instant leaseExpiresAt(TaskDefinition def) {
-        String timeout = def.environment().sandbox().timeout();
-        return timeout == null ? null : java.time.Instant.now().plus(SimpleDuration.parse(timeout));
+        return java.time.Instant.now().plus(leaseOf(def));
     }
 }

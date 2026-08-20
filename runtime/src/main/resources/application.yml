@@ -23,6 +23,11 @@ devsim:
   auth:
     session-ttl: ${DEVSIM_SESSION_TTL:12h}
     seed-users: ${DEVSIM_SEED_USERS:true}
+  lease:
+    warn-before: ${DEVSIM_LEASE_WARN_BEFORE:5m}
+    sweep-interval-ms: ${DEVSIM_LEASE_SWEEP_INTERVAL_MS:30000}
+    max-renew-minutes: ${DEVSIM_LEASE_MAX_RENEW_MINUTES:60}
+    max-total-hours: ${DEVSIM_LEASE_MAX_TOTAL_HOURS:8}
 
 logging:
   level:

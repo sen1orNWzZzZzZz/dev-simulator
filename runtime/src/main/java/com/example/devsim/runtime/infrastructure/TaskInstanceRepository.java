@@ -2,6 +2,7 @@ package com.example.devsim.runtime.infrastructure;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,4 +12,16 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
     Optional<TaskInstanceEntity> findByUserIdAndIdempotencyKey(String userId, String idempotencyKey);
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
+
+    /** M2 租约调度：预警窗口内且尚未预警的运行中实例。 */
+    List<TaskInstanceEntity> findByStatusAndLeaseWarningSentFalseAndExpiresAtBefore(String status, Instant threshold);
+
+    /** M2 租约调度：已到期的运行中实例。 */
+    List<TaskInstanceEntity> findByStatusAndExpiresAtBefore(String status, Instant now);
+
+    /**
+     * M2 租约调度：已到期但尚未回收完毕的实例。含 EXPIRED 是为了自愈——上一轮回收
+     * 在 EXPIRED 之后失败（如宿主机休眠/Docker 抖动）时，下一轮仍能兜底销毁并收尾。
+     */
+    List<TaskInstanceEntity> findByStatusInAndExpiresAtBefore(List<String> statuses, Instant now);
 }

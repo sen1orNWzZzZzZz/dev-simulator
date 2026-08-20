@@ -104,6 +104,14 @@ public class SandboxCoordinator {
         return repository.findByTaskInstanceId(taskInstanceId);
     }
 
+    /** M2 续租：同步沙箱行的 lease_expires_at。 */
+    public void extendLease(UUID taskInstanceId, Instant newExpiresAt) {
+        repository.findByTaskInstanceId(taskInstanceId).ifPresent(row -> {
+            row.setLeaseExpiresAt(newExpiresAt);
+            repository.save(row);
+        });
+    }
+
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);

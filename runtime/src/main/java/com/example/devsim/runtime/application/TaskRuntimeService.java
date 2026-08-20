@@ -17,10 +17,13 @@ import com.example.devsim.task.domain.StepDefinition;
 import com.example.devsim.task.domain.TaskDefinition;
 import com.example.devsim.task.infrastructure.TaskReleaseEntity;
 import com.example.devsim.task.infrastructure.TaskReleaseRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,12 +46,18 @@ public class TaskRuntimeService {
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
     private final org.springframework.context.ApplicationEventPublisher springEvents;
+    private final long maxRenewMinutes;
+    private final Duration maxTotalLease;
+    private final Duration leaseWarnBefore;
 
     public TaskRuntimeService(TaskInstanceRepository instances, StepInstanceRepository steps,
                               CheckExecutionRepository executions, TaskReleaseRepository releases,
                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
                               EventPublisher events,
-                              org.springframework.context.ApplicationEventPublisher springEvents) {
+                              org.springframework.context.ApplicationEventPublisher springEvents,
+                              @Value("${devsim.lease.max-renew-minutes:60}") long maxRenewMinutes,
+                              @Value("${devsim.lease.max-total-hours:8}") long maxTotalHours,
+                              @Value("${devsim.lease.warn-before:5m}") String leaseWarnBefore) {
         this.instances = instances;
         this.steps = steps;
         this.executions = executions;
@@ -57,6 +66,10 @@ public class TaskRuntimeService {
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
         this.springEvents = springEvents;
+        this.maxRenewMinutes = maxRenewMinutes;
+        this.maxTotalLease = Duration.ofHours(maxTotalHours);
+        // 与 LeaseReaper 相同的解析方式（"5m" → PT5M），保持两处一致
+        this.leaseWarnBefore = Duration.parse("PT" + leaseWarnBefore);
     }
 
     /** Idempotent start: same user + Idempotency-Key replays the original instance. */
@@ -153,6 +166,42 @@ public class TaskRuntimeService {
             sandboxCoordinator.destroy(instanceId);
         }
         return start(userId, releaseId, null);
+    }
+
+    /**
+     * Lease renew (docs §5.4): owner-only, RUNNING-only, platform-capped
+     * (single extension ≤ maxRenewMinutes, total lease ≤ maxTotalHours from start).
+     */
+    @Transactional
+    public TaskInstanceView renew(UUID instanceId, String userId, Integer requestedMinutes) {
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        if (!TaskInstanceStatus.RUNNING.name().equals(instance.getStatus())) {
+            throw ApiException.conflict("Only RUNNING instances can renew lease",
+                    Map.of("currentStatus", instance.getStatus()));
+        }
+        long minutes = Math.min(requestedMinutes == null ? 30 : requestedMinutes, maxRenewMinutes);
+        if (minutes <= 0) {
+            throw ApiException.badRequest("LEASE_RENEW_INVALID", "minutes must be positive");
+        }
+        Instant base = instance.getExpiresAt() != null && instance.getExpiresAt().isAfter(Instant.now())
+                ? instance.getExpiresAt() : Instant.now();
+        Instant newExpires = base.plus(Duration.ofMinutes(minutes));
+        if (instance.getStartedAt() != null) {
+            Instant cap = instance.getStartedAt().plus(maxTotalLease);
+            if (!cap.isAfter(Instant.now())) {
+                throw ApiException.conflict("Lease reached platform total cap",
+                        Map.of("maxTotalHours", maxTotalLease.toHours()));
+            }
+            newExpires = newExpires.isAfter(cap) ? cap : newExpires;
+        }
+        instance.extendLease(newExpires);
+        // 续出预警窗口则允许再次预警
+        instance.setLeaseWarningSent(!newExpires.isAfter(Instant.now().plus(leaseWarnBefore)));
+        instances.save(instance);
+        sandboxCoordinator.extendLease(instanceId, newExpires);
+        events.publish("task_instance", instanceId, "lease-renewed",
+                Map.of("expiresAt", newExpires.toString()));
+        return getView(instanceId, userId);
     }
 
     TaskInstanceEntity loadOwned(UUID instanceId, String userId) {
