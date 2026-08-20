@@ -13,6 +13,9 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
 
+    /** M2 实例观察：管理端全量列表（M2 不分页，TODO：量大后分页）。 */
+    List<TaskInstanceEntity> findAllByOrderByCreatedAtDesc();
+
     /** M2 租约调度：预警窗口内且尚未预警的运行中实例。 */
     List<TaskInstanceEntity> findByStatusAndLeaseWarningSentFalseAndExpiresAtBefore(String status, Instant threshold);
 
