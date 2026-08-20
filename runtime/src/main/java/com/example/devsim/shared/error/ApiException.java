@@ -26,6 +26,10 @@ public class ApiException extends RuntimeException {
         return new ApiException(code, HttpStatus.NOT_FOUND, message, null);
     }
 
+    public static ApiException unauthorized(String code, String message) {
+        return new ApiException(code, HttpStatus.UNAUTHORIZED, message, null);
+    }
+
     public static ApiException conflict(String message, Map<String, Object> details) {
         return new ApiException("TASK_STATE_CONFLICT", HttpStatus.CONFLICT, message, details);
     }

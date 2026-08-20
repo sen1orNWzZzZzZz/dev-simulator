@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.UUID;
 
-/** Student-facing REST API (docs §12.1, M1 subset). */
+/** Student-facing REST API (docs §12.1). Callers are authenticated via bearer token. */
 @RestController
 @RequestMapping("/api")
 @Profile("!cli")
@@ -44,29 +44,25 @@ public class TaskInstanceController {
     public ApiResponse<TaskRuntimeService.TaskInstanceView> start(
             @RequestBody StartRequest body,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @RequestHeader(value = "X-User-Id", required = false) String userHeader,
             HttpServletRequest request) {
-        var view = runtime.start(currentUser.resolve(userHeader), body.releaseId(), idempotencyKey);
+        var view = runtime.start(currentUser.require(), body.releaseId(), idempotencyKey);
         return ApiResponse.of(view, request);
     }
 
     @GetMapping("/task-instances/{id}")
     public ApiResponse<TaskRuntimeService.TaskInstanceView> view(
-            @PathVariable UUID id,
-            @RequestHeader(value = "X-User-Id", required = false) String userHeader,
-            HttpServletRequest request) {
-        return ApiResponse.of(runtime.getView(id, currentUser.resolve(userHeader)), request);
+            @PathVariable UUID id, HttpServletRequest request) {
+        return ApiResponse.of(runtime.getView(id, currentUser.require()), request);
     }
 
     @PostMapping("/task-instances/{id}/steps/{stepId}/checks")
     public ApiResponse<CheckEngine.StepCheckOutcome> runChecks(
             @PathVariable UUID id, @PathVariable String stepId,
             @RequestBody(required = false) CheckRequest body,
-            @RequestHeader(value = "X-User-Id", required = false) String userHeader,
             HttpServletRequest request) {
         String commandId = body != null ? body.commandId() : null;
         return ApiResponse.of(
-                checkEngine.runStepChecks(id, stepId, commandId, currentUser.resolve(userHeader)), request);
+                checkEngine.runStepChecks(id, stepId, commandId, currentUser.require()), request);
     }
 
     @GetMapping("/check-executions/{id}")
@@ -77,18 +73,14 @@ public class TaskInstanceController {
 
     @PostMapping("/task-instances/{id}/reset")
     public ApiResponse<TaskRuntimeService.TaskInstanceView> reset(
-            @PathVariable UUID id,
-            @RequestHeader(value = "X-User-Id", required = false) String userHeader,
-            HttpServletRequest request) {
-        return ApiResponse.of(runtime.reset(id, currentUser.resolve(userHeader)), request);
+            @PathVariable UUID id, HttpServletRequest request) {
+        return ApiResponse.of(runtime.reset(id, currentUser.require()), request);
     }
 
     @PostMapping("/task-instances/{id}/terminate")
     public ApiResponse<TaskRuntimeService.TaskInstanceView> terminate(
-            @PathVariable UUID id,
-            @RequestHeader(value = "X-User-Id", required = false) String userHeader,
-            HttpServletRequest request) {
-        return ApiResponse.of(runtime.terminate(id, currentUser.resolve(userHeader)), request);
+            @PathVariable UUID id, HttpServletRequest request) {
+        return ApiResponse.of(runtime.terminate(id, currentUser.require()), request);
     }
 
     public record StartRequest(UUID releaseId) {

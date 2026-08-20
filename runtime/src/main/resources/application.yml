@@ -20,8 +20,9 @@ server:
 devsim:
   docker-host: ${DOCKER_HOST:npipe:////./pipe/docker_engine}
   workspace-root: ${DEVSIM_WORKSPACE_ROOT:instance-workspaces}
-  # M1 单用户占位（认证模型 M2 落地）
-  default-user: student-1
+  auth:
+    session-ttl: ${DEVSIM_SESSION_TTL:12h}
+    seed-users: ${DEVSIM_SEED_USERS:true}
 
 logging:
   level:

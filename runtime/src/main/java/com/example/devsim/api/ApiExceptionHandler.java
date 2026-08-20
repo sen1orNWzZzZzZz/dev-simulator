@@ -5,6 +5,7 @@ import com.example.devsim.shared.error.TaskValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -23,6 +24,13 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.ApiError.of("TASK_DEF_VALIDATION_FAILED",
                         e.getMessage(), e.issues(), request));
+    }
+
+    /** @PreAuthorize failures surface here (filter-chain denials are handled by SecurityConfig). */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiResponse.ApiError> denied(AccessDeniedException e, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.ApiError.of("AUTH_FORBIDDEN", "Insufficient permissions", null, request));
     }
 
     @ExceptionHandler(Exception.class)
