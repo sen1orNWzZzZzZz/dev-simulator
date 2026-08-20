@@ -173,12 +173,30 @@ class CheckEngineTest {
         CheckExecutionEntity prior = new CheckExecutionEntity(
                 UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", "cmd-dup");
         prior.finish("PASSED", "done", null, "\"ok\"", null, 5);
-        when(executions.findByTaskInstanceIdAndCommandId(instanceId, "cmd-dup"))
-                .thenReturn(Optional.of(prior));
+        when(executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, "cmd-dup"))
+                .thenReturn(List.of(prior));
 
         var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-dup", USER);
         assertThat(outcome.replayed()).isTrue();
         assertThat(outcome.results().get(0).status()).isEqualTo("PASSED");
         assertThat(step1.getAttemptCount()).isEqualTo(0); // 重放不计新尝试
+    }
+
+    @Test
+    void commandIdReplayReturnsAllChecksOfTheTrigger() {
+        // 一次触发多个 check（共享 commandId）时，重放必须返回全部结果而非单行
+        CheckExecutionEntity first = new CheckExecutionEntity(
+                UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", "cmd-multi");
+        first.finish("PASSED", "done", null, "\"ok\"", null, 5);
+        CheckExecutionEntity second = new CheckExecutionEntity(
+                UUID.randomUUID(), instanceId, step1.getId(), "c2", "MANUAL", "FAILED", "cmd-multi");
+        second.finish("FAILED", "missing", null, "\"\"", null, 3);
+        when(executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, "cmd-multi"))
+                .thenReturn(List.of(first, second));
+
+        var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-multi", USER);
+        assertThat(outcome.replayed()).isTrue();
+        assertThat(outcome.results()).hasSize(2);
+        assertThat(outcome.results().get(1).status()).isEqualTo("FAILED");
     }
 }

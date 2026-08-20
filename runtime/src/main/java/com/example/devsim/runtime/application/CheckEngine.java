@@ -102,11 +102,12 @@ public class CheckEngine {
             throw ApiException.conflict("Instance is not RUNNING", Map.of("currentStatus", instance.getStatus()));
         }
         if (commandId != null) {
-            var replay = executions.findByTaskInstanceIdAndCommandId(instanceId, commandId);
+            // 一次触发 = 每 check 一行，重放返回全部
+            var replay = executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, commandId);
             if (!replay.isEmpty()) {
                 StepInstanceEntity step = steps.findByTaskInstanceIdAndStepKey(instanceId, stepKey).orElseThrow();
                 return new StepCheckOutcome(stepKey, step.getStatus(), true,
-                        replay.map(e -> List.of(toResultView(e))).orElse(List.of()), instance.getStatus());
+                        replay.stream().map(this::toResultView).toList(), instance.getStatus());
             }
         }
 

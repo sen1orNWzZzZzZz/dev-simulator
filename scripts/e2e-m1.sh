@@ -67,8 +67,9 @@ done
 [ "$STATUS" = "RUNNING" ] || { echo "等待超时"; exit 1; }
 
 step "5. 初始态检测必须 FAILED（未安装 redis）"
+# 带 commandId 触发：覆盖"一次触发多个 check 共享 commandId"的幂等落库路径（V3 修复）
 R1=$(curl -sf -X POST "$API/api/task-instances/$INSTANCE_ID/steps/install-redis/checks" -H "$STUDENT_AUTH" \
-  -H 'Content-Type: application/json' -d '{}')
+  -H 'Content-Type: application/json' -d "{\"commandId\": \"$IDEM-s5\"}")
 echo "$R1" | python -c "
 import sys,json
 d=json.load(sys.stdin)['data']
