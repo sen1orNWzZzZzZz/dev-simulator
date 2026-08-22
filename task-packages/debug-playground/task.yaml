@@ -1,0 +1,141 @@
+apiVersion: simulator.dev/v1alpha1
+kind: Task
+metadata:
+  id: debug-playground
+  version: 1.0.0
+  title: 调试训练场（多步骤全检测器）
+  description: 平台调试专用任务：6 个步骤串并联混合，覆盖全部 8 种检测器、可选步骤、提示与 finalChecks。
+  tags: [debug, playground]
+  difficulty: beginner
+  estimatedDuration: 20m
+learning:
+  objectives:
+    - 调试验证步骤推进/解锁/提示/检测反馈/finalChecks 全链路
+environment:
+  sandbox:
+    image: simulator/java-dev:21
+    cpu: "1"
+    memory: 1Gi
+    pids: 128
+    timeout: 45m
+  workspace:
+    path: /workspace
+  variables:
+    APP_MODE: debug
+steps:
+  # —— 根步骤：两个 check 共享一次触发（回归 V3 幂等粒度）——
+  - id: env-basics
+    title: 环境自检
+    objective: bash 可用且工作区存在
+    instructions: 什么都不用做，直接点检测即可通过（用于验证"一次性全过"路径）。
+    completion:
+      all:
+        - check:
+            id: bash-exists
+            type: command.exists
+            params: { command: bash }
+        - check:
+            id: workspace-dir
+            type: file.exists
+            params: { path: /workspace, type: dir }
+  # —— 串行第二步：写配置文件（file.exists + file.content contains）——
+  - id: write-config
+    title: 写配置文件
+    objective: /workspace/app.conf 存在且包含 mode=debug
+    dependsOn: [env-basics]
+    instructions: 在终端执行 echo 'mode=debug' > /workspace/app.conf
+    completion:
+      all:
+        - check:
+            id: conf-exists
+            type: file.exists
+            params: { path: /workspace/app.conf, type: file }
+        - check:
+            id: conf-content
+            type: file.content
+            params: { path: /workspace/app.conf }
+            assertion: { contains: "mode=debug" }
+    hints:
+      - id: hint-echo
+        when: { failedAttemptsGte: 2 }
+        level: conceptual
+        content: 用 echo 配合重定向 > 把内容写进文件。
+  # —— 分支 A：起 HTTP 服务（process.running + port.listening）——
+  - id: start-http
+    title: 启动 HTTP 服务
+    objective: jwebserver 进程在跑且 8080 端口监听
+    dependsOn: [write-config]
+    instructions: JDK 自带静态服务器，执行 jwebserver -p 8080 -d /workspace & 即可。
+    completion:
+      all:
+        - check:
+            id: java-proc
+            type: process.running
+            params: { name: java }
+        - check:
+            id: port-8080
+            type: port.listening
+            params: { port: 8080, protocol: tcp }
+    hints:
+      - id: hint-jwebserver
+        when: { failedAttemptsGte: 1 }
+        level: operational
+        content: 命令是 jwebserver -p 8080 -d /workspace &（注意末尾 & 后台运行）。
+  # —— 分支 A 延伸：调接口（http.request + assertion）——
+  - id: call-api
+    title: 调用 HTTP 接口
+    objective: GET 根路径返回 200
+    dependsOn: [start-http]
+    instructions: 服务已在跑，直接检测即可；也可用 curl -i http://127.0.0.1:8080/ 自行确认。
+    completion:
+      all:
+        - check:
+            id: http-200
+            type: http.request
+            params: { method: GET, url: "http://127.0.0.1:8080/" }
+            assertion: { contains: "200" }
+  # —— 分支 B（可选）：Redis 支线（redis.command + redis.config，需 apt 安装）——
+  - id: redis-side-quest
+    title: Redis 支线（可选）
+    objective: redis 运行中且 appendonly=yes
+    dependsOn: [write-config]
+    optional: true
+    instructions: apt-get update && apt-get install -y redis-server，然后改 /etc/redis/redis.conf 的 appendonly 为 yes 并用该配置启动。
+    completion:
+      all:
+        - check:
+            id: redis-ping
+            type: redis.command
+            params: { address: "127.0.0.1:6379", command: [PING] }
+            assertion: { equals: "PONG" }
+        - check:
+            id: redis-aof
+            type: redis.config
+            params: { address: "127.0.0.1:6379", key: appendonly }
+            assertion: { equals: "yes" }
+  # —— 收尾：只依赖主线（不强制可选支线）——
+  - id: wrap-up
+    title: 收尾报告
+    objective: /workspace/report.txt 包含 done
+    dependsOn: [call-api]
+    instructions: 执行 echo done > /workspace/report.txt。
+    completion:
+      all:
+        - check:
+            id: report-content
+            type: file.content
+            params: { path: /workspace/report.txt }
+            assertion: { contains: done }
+completion:
+  # 可选支线不计入完成条件（验证 optional 步骤语义）
+  requiredSteps: [env-basics, write-config, start-http, call-api, wrap-up]
+  finalChecks:
+    - id: final-conf-still-there
+      type: file.exists
+      params: { path: /workspace/app.conf, type: file }
+    - id: final-http-alive
+      type: port.listening
+      params: { port: 8080, protocol: tcp }
+lifecycle:
+  reset: { mode: task }
+  cleanup: { onTimeout: destroy, onCompletion: retain, retainDuration: 10m }
