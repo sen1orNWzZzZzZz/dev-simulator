@@ -14,7 +14,8 @@ import java.util.Map;
 
 /**
  * http.request — issues one HTTP request from inside the workspace container via curl
- * and exposes "STATUS BODY" as the actual value for assertions.
+ * and exposes "STATUS\nBODY" as the actual value for assertions (STATUS alone when
+ * the body is empty), so the status code itself is assertable.
  */
 @Component
 public class HttpRequestChecker extends AbstractExecChecker implements Checker<HttpRequestChecker.Params> {
@@ -71,7 +72,10 @@ public class HttpRequestChecker extends AbstractExecChecker implements Checker<H
             int split = out.lastIndexOf('\n');
             String body = split >= 0 ? out.substring(0, split) : out;
             String status = split >= 0 ? out.substring(split + 1).trim() : "000";
-            return CheckResult.passed("HTTP " + status, body.isBlank() ? status : body)
+            // 契约：actual = 状态码 + "\n" + 响应体（javadoc 的 "STATUS BODY"），
+            // 状态码必须可断言（contains/equals "200"）；此前只回传 body，状态码丢失。
+            String actual = body.isBlank() ? status : status + "\n" + body;
+            return CheckResult.passed("HTTP " + status, actual)
                     .withEvidence(List.of(new com.example.devsim.checker.domain.Evidence(
                             "http", "HTTP " + method + " " + url + " -> " + status,
                             Map.of("status", status, "bodyPreview", abbreviate(body)),
