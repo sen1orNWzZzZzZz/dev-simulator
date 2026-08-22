@@ -13,6 +13,10 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
 
+    /** 重连语义：用户在指定 release 上最新的活跃实例（存在即复用，不新建沙箱）。 */
+    Optional<TaskInstanceEntity> findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
+            String userId, UUID releaseId, List<String> statuses);
+
     /** 每用户活跃实例计数（P1：并发上限）。 */
     long countByUserIdAndStatusIn(String userId, List<String> statuses);
 

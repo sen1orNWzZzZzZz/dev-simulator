@@ -38,6 +38,8 @@ import java.util.UUID;
 @Profile("!cli")
 public class TaskRuntimeService {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TaskRuntimeService.class);
+
     private final TaskInstanceRepository instances;
     private final StepInstanceRepository steps;
     private final CheckExecutionRepository executions;
@@ -82,11 +84,11 @@ public class TaskRuntimeService {
     /** Idempotent start: same user + Idempotency-Key replays the original instance. */
     @Transactional
     public TaskInstanceView start(String userId, UUID releaseId, String idempotencyKey) {
-        return doStart(userId, releaseId, idempotencyKey, true);
+        return doStart(userId, releaseId, idempotencyKey, true, true);
     }
 
     private TaskInstanceView doStart(String userId, UUID releaseId, String idempotencyKey,
-                                     boolean requirePublished) {
+                                     boolean requirePublished, boolean resumeExisting) {
         if (idempotencyKey != null) {
             var replay = instances.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
             if (replay.isPresent()) {
@@ -95,6 +97,17 @@ public class TaskRuntimeService {
         }
         TaskReleaseEntity release = releases.findById(releaseId)
                 .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        // 重连语义：租约期内已有活跃实例（含 DEPRECATED 版本的运行中实例）直接复用，
+        // 退出实验再进来不必新建沙箱。reset 显式重建，不走此分支。
+        if (resumeExisting) {
+            var active = instances.findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
+                    userId, releaseId, ACTIVE_STATUSES);
+            if (active.isPresent()) {
+                log.info("Reusing active instance {} for user {} on release {}",
+                        active.get().getId(), userId, releaseId);
+                return getView(active.get().getId(), userId);
+            }
+        }
         // docs §9.1：只有 PUBLISHED 版本可启动；DEPRECATED 历史实例继续运行但默认不再新建。
         // reset 是本实例已锁定版本的内部重建，豁免该校验（P2 修复：弃用后实例可重置不可新建）。
         if (requirePublished && !"PUBLISHED".equals(release.getStatus())) {
@@ -185,7 +198,7 @@ public class TaskRuntimeService {
             sandboxCoordinator.destroy(instanceId);
         }
         // 实例已锁定该 release，重建豁免 PUBLISHED 校验（弃用任务的历史实例可重置但不可新建）
-        return doStart(userId, releaseId, null, false);
+        return doStart(userId, releaseId, null, false, false);
     }
 
     /**

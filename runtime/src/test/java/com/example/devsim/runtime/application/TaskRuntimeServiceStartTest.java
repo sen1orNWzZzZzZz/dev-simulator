@@ -92,6 +92,8 @@ class TaskRuntimeServiceStartTest {
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(steps.findByTaskInstanceId(any())).thenReturn(List.of());
         when(coordinator.statusOf(any())).thenReturn(Optional.empty());
+        when(instances.findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(any(), any(), any()))
+                .thenReturn(Optional.empty());
 
         TaskCatalogService catalog = new TaskCatalogService(releases, loader);
         service = new TaskRuntimeService(instances, steps, executions, releases, catalog,
@@ -141,5 +143,48 @@ class TaskRuntimeServiceStartTest {
         assertThat(view.instanceId()).isNotEqualTo(old.getId());
         assertThat(view.status()).isEqualTo("PROVISIONING");
         assertThat(store).hasSize(2);
+    }
+
+    @Test
+    void startResumesActiveInstanceInsteadOfCreatingNew() {
+        // 退出实验再进入：租约期内已有 RUNNING 实例 → 直接复用，不新建沙箱
+        TaskInstanceEntity running = new TaskInstanceEntity(UUID.randomUUID(), USER, releaseId, "RUNNING", null);
+        store.put(running.getId(), running);
+        when(instances.findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(eq(USER), eq(releaseId), any()))
+                .thenReturn(Optional.of(running));
+
+        var view = service.start(USER, releaseId, null);
+
+        assertThat(view.instanceId()).isEqualTo(running.getId());
+        assertThat(store).hasSize(1); // 未新建
+    }
+
+    @Test
+    void startResumesActiveInstanceEvenWhenReleaseDeprecated() {
+        // DEPRECATED 版本的运行中实例仍应可重连（重连早于 PUBLISHED 校验）
+        release.setStatus("DEPRECATED");
+        TaskInstanceEntity running = new TaskInstanceEntity(UUID.randomUUID(), USER, releaseId, "RUNNING", null);
+        store.put(running.getId(), running);
+        when(instances.findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(eq(USER), eq(releaseId), any()))
+                .thenReturn(Optional.of(running));
+
+        var view = service.start(USER, releaseId, null);
+
+        assertThat(view.instanceId()).isEqualTo(running.getId());
+    }
+
+    @Test
+    void resetDoesNotResumeOtherActiveInstance() {
+        // reset = 显式重建：即使存在其他活跃实例（历史遗留数据）也必须新建
+        TaskInstanceEntity other = new TaskInstanceEntity(UUID.randomUUID(), USER, releaseId, "RUNNING", null);
+        store.put(other.getId(), other);
+        TaskInstanceEntity old = new TaskInstanceEntity(UUID.randomUUID(), USER, releaseId, "TERMINATED", null);
+        store.put(old.getId(), old);
+        when(instances.countByUserIdAndStatusIn(eq(USER), any())).thenReturn(1L);
+
+        var view = service.reset(old.getId(), USER);
+
+        assertThat(view.instanceId()).isNotEqualTo(other.getId());
+        assertThat(store).hasSize(3);
     }
 }
