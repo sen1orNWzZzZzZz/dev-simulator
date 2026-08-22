@@ -14,7 +14,8 @@ class StepStateMachineTest {
             StepStatus.AVAILABLE, Set.of(StepStatus.IN_PROGRESS, StepStatus.CHECKING),
             StepStatus.IN_PROGRESS, Set.of(StepStatus.CHECKING),
             StepStatus.CHECKING, Set.of(StepStatus.PASSED, StepStatus.IN_PROGRESS, StepStatus.BLOCKED),
-            StepStatus.PASSED, Set.of(),
+            // PASSED→IN_PROGRESS：finalChecks 未过时把必做步骤退回，让学员可重跑（CR P1-1）
+            StepStatus.PASSED, Set.of(StepStatus.IN_PROGRESS),
             StepStatus.BLOCKED, Set.of(StepStatus.AVAILABLE, StepStatus.IN_PROGRESS));
 
     @Test

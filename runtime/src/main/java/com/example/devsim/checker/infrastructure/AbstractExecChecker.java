@@ -37,11 +37,26 @@ abstract class AbstractExecChecker {
             if (r.exitCode() == 0) {
                 return CheckResult.passed(passSummary, r.stdout().trim()).withDuration(d);
             }
+            CheckResult timeout = timeoutIfHardKill(ctx, r);
+            if (timeout != null) {
+                return timeout.withDuration(d);
+            }
             String detail = r.stderr().isBlank() ? r.stdout() : r.stderr();
             return CheckResult.failed(failSummary, expected, abbreviate(detail.trim()), List.of()).withDuration(d);
         } catch (SandboxException e) {
             return CheckResult.error("Sandbox exec failed: " + e.getMessage(), List.of());
         }
+    }
+
+    /**
+     * 容器内 timeout 命令的硬超时退出码（124=SIGTERM 超时、137=SIGKILL 补刀）：
+     * 超时是平台问题，不算学员失败（CheckStatus 约定）。未命中返回 null。
+     */
+    protected static CheckResult timeoutIfHardKill(CheckContext ctx, ExecResult r) {
+        if (r.exitCode() == 124 || r.exitCode() == 137) {
+            return CheckResult.timeout("Check timed out after " + ctx.timeout().toSeconds() + "s", List.of());
+        }
+        return null;
     }
 
     protected static String abbreviate(String s) {

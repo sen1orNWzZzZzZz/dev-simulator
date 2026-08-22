@@ -33,7 +33,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -71,13 +73,16 @@ public class CheckEngine {
     private final ObjectMapper strictMapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
     private final ObjectMapper jsonMapper;
+    /** 单 check 超时的平台上限：任务包可自定义但更长的部分被钳制，防止占死 HTTP 工作线程。 */
+    private final Duration maxCheckTimeout;
 
     public CheckEngine(CheckerRegistry registry, AssertionEngine assertionEngine,
                        TaskInstanceRepository instances, StepInstanceRepository steps,
                        CheckExecutionRepository executions, EvidenceRepository evidence,
                        TaskReleaseRepository releases, TaskCatalogService catalog,
                        SandboxCoordinator sandboxCoordinator, EventPublisher events,
-                       ObjectMapper jsonMapper) {
+                       ObjectMapper jsonMapper,
+                       @Value("${devsim.checks.max-timeout:120s}") String maxCheckTimeout) {
         this.registry = registry;
         this.assertionEngine = assertionEngine;
         this.instances = instances;
@@ -89,6 +94,7 @@ public class CheckEngine {
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
         this.jsonMapper = jsonMapper;
+        this.maxCheckTimeout = Duration.parse("PT" + maxCheckTimeout);
     }
 
     /** Manual trigger path (M1 主路径). Idempotent on commandId. */
@@ -105,7 +111,9 @@ public class CheckEngine {
             // 一次触发 = 每 check 一行，重放返回全部
             var replay = executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, commandId);
             if (!replay.isEmpty()) {
-                StepInstanceEntity step = steps.findByTaskInstanceIdAndStepKey(instanceId, stepKey).orElseThrow();
+                StepInstanceEntity step = steps.findByTaskInstanceIdAndStepKey(instanceId, stepKey)
+                        .orElseThrow(() -> ApiException.notFound("STEP_NOT_FOUND",
+                                "Step " + stepKey + " not in instance " + instanceId));
                 return new StepCheckOutcome(stepKey, step.getStatus(), true,
                         replay.stream().map(this::toResultView).toList(), instance.getStatus());
             }
@@ -138,8 +146,15 @@ public class CheckEngine {
         SandboxExecutor executor = sandboxCoordinator.executorFor(instanceId);
 
         for (CheckDefinition check : checks) {
-            CheckExecutionEntity row = executions.save(new CheckExecutionEntity(
-                    UUID.randomUUID(), instanceId, step.getId(), check.id(), "MANUAL", "RUNNING", commandId));
+            CheckExecutionEntity row;
+            try {
+                row = executions.save(new CheckExecutionEntity(
+                        UUID.randomUUID(), instanceId, step.getId(), check.id(), "MANUAL", "RUNNING", commandId));
+            } catch (DataIntegrityViolationException e) {
+                // uk_check_running 部分唯一索引：同一步骤的并发触发（双击/断网重试）→ 409 而非 500
+                throw ApiException.conflict("A check for step " + stepKey + " is already running",
+                        Map.of("stepId", stepKey));
+            }
             CheckResult result = executeOne(check, executor, instanceId, stepKey);
             statuses.put(check.id(), result.status());
             finishExecution(row, result);
@@ -175,6 +190,9 @@ public class CheckEngine {
                                    UUID instanceId, String stepKey) {
         Instant start = Instant.now();
         Duration timeout = check.timeout() != null ? SimpleDuration.parse(check.timeout()) : DEFAULT_TIMEOUT;
+        if (timeout.compareTo(maxCheckTimeout) > 0) {
+            timeout = maxCheckTimeout; // 平台封顶（P2：任务包超时无上限会占死 HTTP 工作线程）
+        }
         try {
             Checker<?> checker = registry.resolve(check.type(), check.effectiveCheckerVersion())
                     .orElseThrow(() -> new IllegalStateException(
@@ -277,7 +295,11 @@ public class CheckEngine {
                         "checkId", check.id(), "executionId", row.getId().toString(),
                         "status", result.status().name(), "final", true));
                 if (result.status() != CheckStatus.PASSED) {
-                    return; // finalChecks failed: stay RUNNING, student keeps working
+                    // finalChecks 未过：把最后一个必做步骤退回 IN_PROGRESS，学员可重跑该步骤
+                    // 再次触发本方法——否则所有步骤已 PASSED、runStepChecks 一律 409，实例永远
+                    // 停在 RUNNING（业务闭环断裂）。
+                    bounceLastRequiredStepForRetry(instance.getId(), definition);
+                    return;
                 }
             }
         }
@@ -293,12 +315,43 @@ public class CheckEngine {
         }
     }
 
-    public CheckExecutionDetail getExecution(UUID executionId) {
+    /** finalChecks 未过时把最后一个必做步骤退回 IN_PROGRESS，给学员"修复环境→重跑→复检"的入口。 */
+    private void bounceLastRequiredStepForRetry(UUID instanceId, TaskDefinition definition) {
+        List<String> required = definition.completion().requiredSteps();
+        if (required.isEmpty()) {
+            return;
+        }
+        String last = required.get(required.size() - 1);
+        steps.findByTaskInstanceIdAndStepKey(instanceId, last).ifPresent(row -> {
+            if (StepStatus.PASSED.name().equals(row.getStatus())) {
+                StepStateMachine.assertTransition(StepStatus.PASSED, StepStatus.IN_PROGRESS);
+                row.setStatus(StepStatus.IN_PROGRESS.name());
+                steps.save(row);
+                events.publish("task_instance", instanceId, "step-status",
+                        Map.of("stepId", last, "status", "IN_PROGRESS", "reason", "final-check-failed"));
+            }
+        });
+    }
+
+    /**
+     * 检测详情查询：属主或观察角色（INSTRUCTOR/PLATFORM_ADMIN）可见；
+     * 证据 payload 仅 PUBLIC 或观察角色可见，避免敏感输出横向泄露。
+     */
+    public CheckExecutionDetail getExecution(UUID executionId, String userId, String role) {
         CheckExecutionEntity row = executions.findById(executionId)
                 .orElseThrow(() -> ApiException.notFound("CHECK_NOT_FOUND", "Execution not found: " + executionId));
+        TaskInstanceEntity instance = instances.findById(row.getTaskInstanceId())
+                .orElseThrow(() -> ApiException.notFound("CHECK_NOT_FOUND", "Execution not found: " + executionId));
+        boolean observer = "INSTRUCTOR".equals(role) || "PLATFORM_ADMIN".equals(role);
+        if (!observer && (userId == null || !instance.getUserId().equals(userId))) {
+            // 不暴露存在性：对他人实例统一 404
+            throw ApiException.notFound("CHECK_NOT_FOUND", "Execution not found: " + executionId);
+        }
+        boolean canSeePayload = observer;
         List<EvidenceEntity> ev = evidence.findByCheckExecutionId(executionId);
         return new CheckExecutionDetail(toResultView(row), ev.stream()
-                .map(e -> new EvidenceView(e.getKind(), e.getSummary(), e.getPayloadJson(),
+                .map(e -> new EvidenceView(e.getKind(), e.getSummary(),
+                        canSeePayload || "PUBLIC".equals(e.getSensitivity()) ? e.getPayloadJson() : null,
                         e.getSensitivity(), e.isRedacted()))
                 .toList());
     }

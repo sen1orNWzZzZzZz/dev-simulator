@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Map;
 import java.util.UUID;
@@ -43,7 +45,18 @@ public class EventPublisher {
         OutboxEventEntity row = new OutboxEventEntity(UUID.randomUUID(), aggregateType, aggregateId, eventType, json);
         row.markPublished();
         outbox.save(row);
-        spring.publishEvent(new TaskEvent(eventType, aggregateId, payload));
+        // WS 推送延迟到事务提交后：提交前推送会让客户端收到幻影事件（外层回滚时状态并未变更）
+        TaskEvent event = new TaskEvent(eventType, aggregateId, payload);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    spring.publishEvent(event);
+                }
+            });
+        } else {
+            spring.publishEvent(event); // 无事务上下文（如异步 provisioner）直接推
+        }
         log.debug("event {} on {} {}", eventType, aggregateType, aggregateId);
     }
 

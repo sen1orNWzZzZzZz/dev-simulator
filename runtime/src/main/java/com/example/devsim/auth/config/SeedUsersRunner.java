@@ -37,16 +37,22 @@ public class SeedUsersRunner implements ApplicationRunner {
 
     private final AppUserRepository users;
     private final PasswordEncoder passwordEncoder;
+    private final boolean seedEnabled;
 
     public SeedUsersRunner(AppUserRepository users, PasswordEncoder passwordEncoder,
-                           @Value("${devsim.auth.seed-users:true}") boolean ignored) {
+                           @Value("${devsim.auth.seed-users:true}") boolean seedEnabled) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
+        this.seedEnabled = seedEnabled;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        if (!seedEnabled) {
+            log.info("Seed users disabled (devsim.auth.seed-users=false); no accounts seeded");
+            return;
+        }
         if (users.count() > 0) {
             return;
         }

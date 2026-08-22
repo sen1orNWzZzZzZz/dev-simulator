@@ -49,6 +49,11 @@ public class TaskRuntimeService {
     private final long maxRenewMinutes;
     private final Duration maxTotalLease;
     private final Duration leaseWarnBefore;
+    private final long maxActiveInstancesPerUser;
+
+    /** 占用资源配额的非终态：创建中/运行中/异常都各持有一份沙箱。 */
+    private static final List<String> ACTIVE_STATUSES =
+            List.of("CREATED", "PROVISIONING", "RUNNING", "BLOCKED");
 
     public TaskRuntimeService(TaskInstanceRepository instances, StepInstanceRepository steps,
                               CheckExecutionRepository executions, TaskReleaseRepository releases,
@@ -57,7 +62,8 @@ public class TaskRuntimeService {
                               org.springframework.context.ApplicationEventPublisher springEvents,
                               @Value("${devsim.lease.max-renew-minutes:60}") long maxRenewMinutes,
                               @Value("${devsim.lease.max-total-hours:8}") long maxTotalHours,
-                              @Value("${devsim.lease.warn-before:5m}") String leaseWarnBefore) {
+                              @Value("${devsim.lease.warn-before:5m}") String leaseWarnBefore,
+                              @Value("${devsim.runtime.max-active-instances-per-user:3}") long maxActiveInstancesPerUser) {
         this.instances = instances;
         this.steps = steps;
         this.executions = executions;
@@ -70,11 +76,17 @@ public class TaskRuntimeService {
         this.maxTotalLease = Duration.ofHours(maxTotalHours);
         // 与 LeaseReaper 相同的解析方式（"5m" → PT5M），保持两处一致
         this.leaseWarnBefore = Duration.parse("PT" + leaseWarnBefore);
+        this.maxActiveInstancesPerUser = maxActiveInstancesPerUser;
     }
 
     /** Idempotent start: same user + Idempotency-Key replays the original instance. */
     @Transactional
     public TaskInstanceView start(String userId, UUID releaseId, String idempotencyKey) {
+        return doStart(userId, releaseId, idempotencyKey, true);
+    }
+
+    private TaskInstanceView doStart(String userId, UUID releaseId, String idempotencyKey,
+                                     boolean requirePublished) {
         if (idempotencyKey != null) {
             var replay = instances.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
             if (replay.isPresent()) {
@@ -83,10 +95,17 @@ public class TaskRuntimeService {
         }
         TaskReleaseEntity release = releases.findById(releaseId)
                 .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
-        // docs §9.1：只有 PUBLISHED 版本可启动；DEPRECATED 历史实例继续运行但默认不再新建
-        if (!"PUBLISHED".equals(release.getStatus())) {
+        // docs §9.1：只有 PUBLISHED 版本可启动；DEPRECATED 历史实例继续运行但默认不再新建。
+        // reset 是本实例已锁定版本的内部重建，豁免该校验（P2 修复：弃用后实例可重置不可新建）。
+        if (requirePublished && !"PUBLISHED".equals(release.getStatus())) {
             throw ApiException.conflict("Release is not PUBLISHED",
                     Map.of("currentStatus", release.getStatus()));
+        }
+        // P1：每用户活跃实例上限，防止容器资源被无意/有意打爆
+        long active = instances.countByUserIdAndStatusIn(userId, ACTIVE_STATUSES);
+        if (active >= maxActiveInstancesPerUser) {
+            throw ApiException.conflict("Active instance limit reached",
+                    Map.of("limit", maxActiveInstancesPerUser, "active", active));
         }
         TaskDefinition definition = catalog.loadDefinition(release);
 
@@ -165,7 +184,8 @@ public class TaskRuntimeService {
             transition(instance, TaskInstanceStatus.TERMINATED);
             sandboxCoordinator.destroy(instanceId);
         }
-        return start(userId, releaseId, null);
+        // 实例已锁定该 release，重建豁免 PUBLISHED 校验（弃用任务的历史实例可重置但不可新建）
+        return doStart(userId, releaseId, null, false);
     }
 
     /**

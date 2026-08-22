@@ -40,6 +40,10 @@ public class RedisConfigChecker extends AbstractExecChecker implements Checker<R
         try {
             ExecResult r = ctx.sandbox().exec(argv, ctx.timeout(), ctx.maxOutputBytes());
             String out = r.stdout().trim();
+            CheckResult timeout = timeoutIfHardKill(ctx, r);
+            if (timeout != null) {
+                return timeout; // 与 RedisCommandChecker 一致：硬超时 ≠ 学员未达标
+            }
             if (r.exitCode() != 0) {
                 // 与 RedisCommandChecker 一致：Redis 不可达 = FAILED（学生未达标），平台故障才是 ERROR。
                 String detail = r.stderr().isBlank() ? out : r.stderr().trim();

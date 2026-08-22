@@ -13,6 +13,12 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
 
+    /** 每用户活跃实例计数（P1：并发上限）。 */
+    long countByUserIdAndStatusIn(String userId, List<String> statuses);
+
+    /** PROVISIONING 兜底：创建时间早于阈值的卡死实例。 */
+    List<TaskInstanceEntity> findByStatusAndCreatedAtBefore(String status, Instant threshold);
+
     /** M2 实例观察：管理端全量列表（M2 不分页，TODO：量大后分页）。 */
     List<TaskInstanceEntity> findAllByOrderByCreatedAtDesc();
 

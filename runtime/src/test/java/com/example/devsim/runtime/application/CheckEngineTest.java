@@ -5,6 +5,7 @@ import com.example.devsim.checker.domain.CheckerRegistry;
 import com.example.devsim.checker.infrastructure.CommandExistsChecker;
 import com.example.devsim.runtime.infrastructure.CheckExecutionEntity;
 import com.example.devsim.runtime.infrastructure.CheckExecutionRepository;
+import com.example.devsim.runtime.infrastructure.EvidenceEntity;
 import com.example.devsim.runtime.infrastructure.EvidenceRepository;
 import com.example.devsim.runtime.infrastructure.StepInstanceEntity;
 import com.example.devsim.runtime.infrastructure.StepInstanceRepository;
@@ -43,6 +44,7 @@ class CheckEngineTest {
     private TaskInstanceRepository instances;
     private StepInstanceRepository steps;
     private CheckExecutionRepository executions;
+    private EvidenceRepository evidence;
     private SandboxCoordinator coordinator;
     private CheckEngine engine;
 
@@ -94,7 +96,7 @@ class CheckEngineTest {
         instances = mock(TaskInstanceRepository.class);
         steps = mock(StepInstanceRepository.class);
         executions = mock(CheckExecutionRepository.class);
-        EvidenceRepository evidence = mock(EvidenceRepository.class);
+        evidence = mock(EvidenceRepository.class);
         TaskReleaseRepository releases = mock(TaskReleaseRepository.class);
         coordinator = mock(SandboxCoordinator.class);
         EventPublisher events = mock(EventPublisher.class);
@@ -122,7 +124,7 @@ class CheckEngineTest {
         engine = new CheckEngine(
                 new CheckerRegistry(List.of(new CommandExistsChecker())),
                 new AssertionEngine(), instances, steps, executions, evidence,
-                releases, catalog, coordinator, events, new ObjectMapper());
+                releases, catalog, coordinator, events, new ObjectMapper(), "120s");
     }
 
     @Test
@@ -198,5 +200,61 @@ class CheckEngineTest {
         assertThat(outcome.replayed()).isTrue();
         assertThat(outcome.results()).hasSize(2);
         assertThat(outcome.results().get(1).status()).isEqualTo("FAILED");
+    }
+
+    @Test
+    void hardKillExitCodeMapsToTimeoutNotStudentFailure() {
+        // 容器内 timeout 命令的 124/137 退出码 = 平台超时（TIMEOUT），不得记为学员 FAILED
+        setUpExecutor(124);
+        var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-timeout", USER);
+        assertThat(outcome.results().get(0).status()).isEqualTo("TIMEOUT");
+        assertThat(outcome.stepStatus()).isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    void getExecutionRejectsStrangerWithNotFound() {
+        CheckExecutionEntity row = finishedRow("cmd-auth");
+        when(executions.findById(row.getId())).thenReturn(Optional.of(row));
+
+        // 不暴露存在性：对他人实例统一 404
+        assertThatThrownBy(() -> engine.getExecution(row.getId(), "student-2", "STUDENT"))
+                .isInstanceOf(com.example.devsim.shared.error.ApiException.class)
+                .hasMessageContaining("not found");
+    }
+
+    @Test
+    void getExecutionHidesNonPublicPayloadFromOwner() {
+        CheckExecutionEntity row = finishedRow("cmd-owner");
+        when(executions.findById(row.getId())).thenReturn(Optional.of(row));
+        when(evidence.findByCheckExecutionId(row.getId())).thenReturn(List.of(
+                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "out", "{\"v\":1}", "PUBLIC", false),
+                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "secret", "{\"key\":1}",
+                        "INTERNAL", false)));
+
+        var detail = engine.getExecution(row.getId(), USER, "STUDENT");
+
+        assertThat(detail.evidence()).hasSize(2);
+        assertThat(detail.evidence().get(0).payloadJson()).isEqualTo("{\"v\":1}");
+        assertThat(detail.evidence().get(1).payloadJson()).isNull(); // 敏感输出对属主也脱敏
+    }
+
+    @Test
+    void getExecutionObserverSeesAllPayloads() {
+        CheckExecutionEntity row = finishedRow("cmd-observer");
+        when(executions.findById(row.getId())).thenReturn(Optional.of(row));
+        when(evidence.findByCheckExecutionId(row.getId())).thenReturn(List.of(
+                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "secret", "{\"key\":1}",
+                        "INTERNAL", false)));
+
+        var detail = engine.getExecution(row.getId(), "instructor-1", "INSTRUCTOR");
+
+        assertThat(detail.evidence().get(0).payloadJson()).isEqualTo("{\"key\":1}");
+    }
+
+    private CheckExecutionEntity finishedRow(String commandId) {
+        CheckExecutionEntity row = new CheckExecutionEntity(
+                UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", commandId);
+        row.finish("PASSED", "done", null, "\"ok\"", null, 5);
+        return row;
     }
 }

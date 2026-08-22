@@ -85,6 +85,16 @@ public class InstanceProvisioner {
 
             SandboxHandle handle = sandboxCoordinator.provision(instanceId, toProvisionRequest(instanceId, def, packageDir));
 
+            // P2 竞态修复：Docker 调用期间用户可能已 terminate——落库前重查状态，
+            // 不再是 PROVISIONING 就立即销毁刚建好的沙箱并放弃（避免"终止了又复活"+容器泄漏）。
+            TaskInstanceEntity fresh = instances.findById(instanceId).orElse(null);
+            if (fresh == null || !TaskInstanceStatus.PROVISIONING.name().equals(fresh.getStatus())) {
+                sandboxCoordinator.destroy(instanceId);
+                log.info("Instance {} left PROVISIONING during docker call; fresh sandbox destroyed", instanceId);
+                return;
+            }
+            instance = fresh;
+
             UUID sandboxRowId = sandboxCoordinator.statusOf(instanceId)
                     .map(com.example.devsim.sandbox.infrastructure.SandboxInstanceEntity::getId)
                     .orElseThrow(() -> new IllegalStateException("sandbox row missing after provision"));

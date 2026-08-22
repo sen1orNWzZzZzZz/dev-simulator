@@ -109,6 +109,14 @@ DEVSIM_SEED_PASSWORD_ADMIN=<强密码>
 # DEVSIM_LEASE_SWEEP_INTERVAL_MS=30000
 # DEVSIM_LEASE_MAX_RENEW_MINUTES=60
 # DEVSIM_LEASE_MAX_TOTAL_HOURS=8
+# DEVSIM_LEASE_PROVISION_TIMEOUT=10m   # PROVISIONING 卡死兜底（超时置 BLOCKED + 回收沙箱）
+
+# 可选：资源与检测护栏
+# DEVSIM_MAX_ACTIVE_INSTANCES_PER_USER=3   # 每用户活跃实例上限（超出 409）
+# DEVSIM_CHECKS_MAX_TIMEOUT=120s           # 单 check 超时平台上限（防止占死 HTTP 工作线程）
+
+# 生产必须：任务包导入的主机目录白名单（逗号分隔；不配置 = 不限制路径，仅限开发）
+DEVSIM_TASK_PACKAGE_ROOTS=/opt/devsim/task-packages
 ```
 
 systemd 单元 `/etc/systemd/system/devsim-runtime.service`：

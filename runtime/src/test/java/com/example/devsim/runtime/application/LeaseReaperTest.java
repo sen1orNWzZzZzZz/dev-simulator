@@ -44,7 +44,7 @@ class LeaseReaperTest {
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
 
-        reaper = new LeaseReaper(instances, coordinator, events, txManager, "5m");
+        reaper = new LeaseReaper(instances, coordinator, events, txManager, "5m", "10m");
 
         instanceId = UUID.randomUUID();
         instance = new TaskInstanceEntity(instanceId, "student-1", UUID.randomUUID(), "RUNNING", null);
@@ -110,5 +110,36 @@ class LeaseReaperTest {
                 eq(java.util.Map.of("status", "EXPIRED")));
         verify(events).publish(eq("task_instance"), eq(instanceId), eq("sandbox-status"),
                 eq(java.util.Map.of("status", "TERMINATED")));
+    }
+
+    @Test
+    void reclaimStaleProvisioningBlocksAndDestroys() {
+        // PROVISIONING 兜底（P1-2）：expiresAt 为 NULL 扫不到到期回收，超 provision-timeout
+        // 一律置 BLOCKED 并幂等销毁沙箱，防止容器泄漏
+        TaskInstanceEntity stuck = new TaskInstanceEntity(
+                UUID.randomUUID(), "student-1", UUID.randomUUID(), "PROVISIONING", null);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                stuck, "createdAt", Instant.now().minus(Duration.ofMinutes(20)));
+        when(instances.findByStatusAndCreatedAtBefore(eq("PROVISIONING"), any()))
+                .thenReturn(List.of(stuck));
+        when(instances.findById(stuck.getId())).thenReturn(java.util.Optional.of(stuck));
+
+        reaper.reclaimStaleProvisioning();
+
+        assertThat(stuck.getStatus()).isEqualTo("BLOCKED");
+        verify(coordinator).destroy(stuck.getId());
+        verify(events).publish(eq("task_instance"), eq(stuck.getId()), eq("sandbox-status"),
+                eq(java.util.Map.of("status", "BLOCKED", "reason", "provision timeout")));
+    }
+
+    @Test
+    void reclaimStaleProvisioningSkipsFreshInstances() {
+        // 10 分钟窗口内的 PROVISIONING 实例由仓储查询过滤，不会进入回收列表
+        when(instances.findByStatusAndCreatedAtBefore(eq("PROVISIONING"), any()))
+                .thenReturn(List.of());
+
+        reaper.reclaimStaleProvisioning();
+
+        verify(coordinator, never()).destroy(any());
     }
 }

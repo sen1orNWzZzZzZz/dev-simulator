@@ -19,7 +19,9 @@ public final class StepStateMachine {
         ALLOWED.put(StepStatus.AVAILABLE, Set.of(StepStatus.IN_PROGRESS, StepStatus.CHECKING));
         ALLOWED.put(StepStatus.IN_PROGRESS, Set.of(StepStatus.CHECKING));
         ALLOWED.put(StepStatus.CHECKING, Set.of(StepStatus.PASSED, StepStatus.IN_PROGRESS, StepStatus.BLOCKED));
-        ALLOWED.put(StepStatus.PASSED, Set.of());
+        // PASSED → IN_PROGRESS 仅用于 finalChecks 未过时的回退重试（CheckEngine.tryCompleteTask），
+        // 否则实例会永远卡在"步骤全过但任务未完成"的死局。
+        ALLOWED.put(StepStatus.PASSED, Set.of(StepStatus.IN_PROGRESS));
         ALLOWED.put(StepStatus.BLOCKED, Set.of(StepStatus.AVAILABLE, StepStatus.IN_PROGRESS));
     }
 

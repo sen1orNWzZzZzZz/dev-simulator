@@ -38,22 +38,26 @@ public class LeaseReaper {
     private final EventPublisher events;
     private final TransactionTemplate tx;
     private final Duration warnBefore;
+    private final Duration provisionTimeout;
 
     public LeaseReaper(TaskInstanceRepository instances, SandboxCoordinator sandboxCoordinator,
                        EventPublisher events,
                        org.springframework.transaction.PlatformTransactionManager txManager,
-                       @Value("${devsim.lease.warn-before:5m}") String warnBefore) {
+                       @Value("${devsim.lease.warn-before:5m}") String warnBefore,
+                       @Value("${devsim.lease.provision-timeout:10m}") String provisionTimeout) {
         this.instances = instances;
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
         this.tx = new TransactionTemplate(txManager);
         this.warnBefore = Duration.parse("PT" + warnBefore);
+        this.provisionTimeout = Duration.parse("PT" + provisionTimeout);
     }
 
     @Scheduled(fixedDelayString = "${devsim.lease.sweep-interval-ms:30000}")
     public void sweep() {
         warnExpiring();
         reclaimExpired();
+        reclaimStaleProvisioning();
     }
 
     void warnExpiring() {
@@ -102,6 +106,31 @@ public class LeaseReaper {
                 log.info("Instance {} lease expired; sandbox reclaimed", id);
             } catch (Exception e) {
                 log.error("Lease reclaim failed for {}: {}", id, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * PROVISIONING 兜底（P1）：事务提交后、异步 provision 执行前进程重启，或镜像拉取挂死，
+     * 实例会永久停在 PROVISIONING（expiresAt 为 NULL，到期回收扫不到），容器随之泄漏。
+     * 超过 provision-timeout 一律置 BLOCKED 并幂等销毁沙箱；用户可经 reset 重建。
+     */
+    void reclaimStaleProvisioning() {
+        List<TaskInstanceEntity> stale = instances.findByStatusAndCreatedAtBefore(
+                TaskInstanceStatus.PROVISIONING.name(), Instant.now().minus(provisionTimeout));
+        for (TaskInstanceEntity instance : stale) {
+            UUID id = instance.getId();
+            try {
+                tx.executeWithoutResult(s -> {
+                    TaskInstanceEntity fresh = instances.findById(id).orElseThrow();
+                    transition(fresh, TaskInstanceStatus.BLOCKED);
+                    events.publish("task_instance", id, "sandbox-status",
+                            Map.of("status", "BLOCKED", "reason", "provision timeout"));
+                });
+                sandboxCoordinator.destroy(id); // 幂等：沙箱可能从未建成
+                log.warn("Instance {} stuck in PROVISIONING over {}; marked BLOCKED", id, provisionTimeout);
+            } catch (Exception e) {
+                log.error("Stale provisioning reclaim failed for {}: {}", id, e.getMessage());
             }
         }
     }

@@ -68,7 +68,9 @@ public class TaskInstanceController {
     @GetMapping("/check-executions/{id}")
     public ApiResponse<CheckEngine.CheckExecutionDetail> execution(@PathVariable UUID id,
                                                                    HttpServletRequest request) {
-        return ApiResponse.of(checkEngine.getExecution(id), request);
+        // 属主或观察角色（INSTRUCTOR/PLATFORM_ADMIN）可见；证据 payload 按 sensitivity 过滤
+        return ApiResponse.of(
+                checkEngine.getExecution(id, currentUser.require(), currentUser.role()), request);
     }
 
     @PostMapping("/task-instances/{id}/reset")

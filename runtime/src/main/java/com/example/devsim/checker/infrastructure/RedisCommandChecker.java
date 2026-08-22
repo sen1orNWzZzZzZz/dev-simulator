@@ -53,6 +53,10 @@ public class RedisCommandChecker extends AbstractExecChecker implements Checker<
         try {
             ExecResult r = ctx.sandbox().exec(argv, ctx.timeout(), ctx.maxOutputBytes());
             String out = r.stdout().trim();
+            CheckResult timeout = timeoutIfHardKill(ctx, r);
+            if (timeout != null) {
+                return timeout; // 硬超时是平台问题，区别于"redis 未就绪"的 FAILED
+            }
             if (r.exitCode() != 0) {
                 // redis-cli 退出非零（连不上、未安装、命令被拒绝）= 学生目标未达成，不是平台故障。
                 // 平台层故障经 SandboxException → ERROR，与 FAILED 严格区分（docs §8.1）。

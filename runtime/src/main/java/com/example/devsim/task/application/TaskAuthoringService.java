@@ -12,6 +12,9 @@ import com.example.devsim.task.infrastructure.TaskReviewEntity;
 import com.example.devsim.task.infrastructure.TaskReviewRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,7 +23,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -32,26 +37,44 @@ import java.util.UUID;
 @Profile("!cli")
 public class TaskAuthoringService {
 
+    private static final Logger log = LoggerFactory.getLogger(TaskAuthoringService.class);
+
     private final TaskPackageValidator validator;
     private final TaskYamlLoader loader;
     private final TaskDefinitionRepository definitions;
     private final TaskReleaseRepository releases;
     private final TaskReviewRepository reviews;
     private final ObjectMapper objectMapper;
+    /** 允许导入的主机目录根（空 = 不限制，仅开发用；生产必须配置，见 deploy/README）。 */
+    private final List<Path> allowedRoots;
 
     public TaskAuthoringService(TaskPackageValidator validator, TaskYamlLoader loader,
                                 TaskDefinitionRepository definitions, TaskReleaseRepository releases,
-                                TaskReviewRepository reviews, ObjectMapper objectMapper) {
+                                TaskReviewRepository reviews, ObjectMapper objectMapper,
+                                @Value("${devsim.task-package-roots:}") String allowedRoots) {
         this.validator = validator;
         this.loader = loader;
         this.definitions = definitions;
         this.releases = releases;
         this.reviews = reviews;
         this.objectMapper = objectMapper;
+        this.allowedRoots = Arrays.stream(allowedRoots.split(","))
+                .map(String::trim).filter(s -> !s.isEmpty())
+                .map(s -> Path.of(s).toAbsolutePath().normalize())
+                .toList();
+        if (this.allowedRoots.isEmpty()) {
+            log.warn("devsim.task-package-roots 未配置：任务包导入不限制主机路径，仅限开发环境。生产请设置 DEVSIM_TASK_PACKAGE_ROOTS");
+        }
     }
 
     @Transactional
     public ImportResult importPackage(Path packageDir, String actor) {
+        Path normalized = packageDir.toAbsolutePath().normalize();
+        if (!allowedRoots.isEmpty() && allowedRoots.stream().noneMatch(normalized::startsWith)) {
+            // P2 安全边界：TASK_AUTHOR 不得借导入读取服务器任意目录
+            throw ApiException.badRequest("TASK_PACKAGE_DIR_FORBIDDEN",
+                    "Import dir must be under configured task-package roots");
+        }
         ValidationReport report = validator.validatePackage(packageDir);
         if (!report.isValid()) {
             throw new TaskValidationException(report.issues());

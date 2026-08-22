@@ -26,6 +26,11 @@ public record CheckResult(
         return new CheckResult(CheckStatus.ERROR, summary, null, null, List.of(), diagnostics, Duration.ZERO, true);
     }
 
+    /** 平台侧超时（不是学员做错）：与 ERROR 同类，可重试，永远不计学员失败。 */
+    public static CheckResult timeout(String summary, List<Diagnostic> diagnostics) {
+        return new CheckResult(CheckStatus.TIMEOUT, summary, null, null, List.of(), diagnostics, Duration.ZERO, true);
+    }
+
     public CheckResult withDuration(Duration d) {
         return new CheckResult(status, summary, expected, actual, evidence, diagnostics, d, retryable);
     }
