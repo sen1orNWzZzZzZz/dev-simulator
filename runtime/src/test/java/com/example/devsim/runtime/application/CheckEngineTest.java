@@ -3,8 +3,17 @@ package com.example.devsim.runtime.application;
 import com.example.devsim.checker.domain.AssertionEngine;
 import com.example.devsim.checker.domain.CheckerRegistry;
 import com.example.devsim.checker.infrastructure.CommandExistsChecker;
+import com.example.devsim.runtime.application.checks.CheckCommandService;
+import com.example.devsim.runtime.application.checks.CheckResultPersister;
+import com.example.devsim.runtime.application.checks.FinalCheckService;
+import com.example.devsim.runtime.application.checks.NativeCheckerExecutor;
+import com.example.devsim.runtime.application.checks.StepCompletionService;
+import com.example.devsim.runtime.application.checks.ValidationExecutor;
+import com.example.devsim.runtime.application.checks.ValidationPlanCompiler;
 import com.example.devsim.runtime.infrastructure.CheckExecutionEntity;
 import com.example.devsim.runtime.infrastructure.CheckExecutionRepository;
+import com.example.devsim.runtime.infrastructure.CheckRunEntity;
+import com.example.devsim.runtime.infrastructure.CheckRunRepository;
 import com.example.devsim.runtime.infrastructure.EvidenceEntity;
 import com.example.devsim.runtime.infrastructure.EvidenceRepository;
 import com.example.devsim.runtime.infrastructure.StepInstanceEntity;
@@ -21,9 +30,15 @@ import com.example.devsim.task.infrastructure.TaskReleaseRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,8 +49,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * CheckEngine 组件测试：stub SandboxExecutor + mock 仓储，验证步骤推进、
- * 解锁、任务完成汇总、幂等重放与 FAILED/ERROR 语义（docs §8.1）。
+ * CheckEngine 门面 + checks 编排模块的组件测试：stub SandboxExecutor + mock 仓储
+ * （CheckRun/execution 用内存存储模拟），验证步骤推进、解锁、任务完成汇总、
+ * run 粒度幂等重放与 FAILED/ERROR/TIMEOUT 语义（docs §8.1、ADR-001 D4/D6）。
  */
 class CheckEngineTest {
 
@@ -44,6 +60,7 @@ class CheckEngineTest {
     private TaskInstanceRepository instances;
     private StepInstanceRepository steps;
     private CheckExecutionRepository executions;
+    private CheckRunRepository runs;
     private EvidenceRepository evidence;
     private SandboxCoordinator coordinator;
     private CheckEngine engine;
@@ -52,6 +69,10 @@ class CheckEngineTest {
     private TaskInstanceEntity instance;
     private StepInstanceEntity step1;
     private StepInstanceEntity step2;
+
+    /** 内存存储：模拟 CheckRun / check_execution 表（含 saveAndFlush 后的 findById 重载）。 */
+    private final Map<UUID, CheckRunEntity> runStore = new HashMap<>();
+    private final List<CheckExecutionEntity> executionStore = new ArrayList<>();
 
     private static final String TWO_STEP_YAML = """
             apiVersion: simulator.dev/v1alpha1
@@ -96,10 +117,13 @@ class CheckEngineTest {
         instances = mock(TaskInstanceRepository.class);
         steps = mock(StepInstanceRepository.class);
         executions = mock(CheckExecutionRepository.class);
+        runs = mock(CheckRunRepository.class);
         evidence = mock(EvidenceRepository.class);
         TaskReleaseRepository releases = mock(TaskReleaseRepository.class);
         coordinator = mock(SandboxCoordinator.class);
         EventPublisher events = mock(EventPublisher.class);
+        runStore.clear();
+        executionStore.clear();
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
@@ -113,18 +137,55 @@ class CheckEngineTest {
         TaskReleaseEntity release = new TaskReleaseEntity(
                 releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
-        when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
+        when(instances.findById(instanceId)).thenAnswer(inv -> Optional.of(instance));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-one")).thenReturn(Optional.of(step1));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-two")).thenReturn(Optional.of(step2));
         when(steps.findByTaskInstanceId(instanceId)).thenAnswer(inv -> List.of(step1, step2));
+        when(steps.findById(step1.getId())).thenReturn(Optional.of(step1));
+        when(steps.findById(step2.getId())).thenReturn(Optional.of(step2));
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
-        when(executions.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
+        when(runs.saveAndFlush(any())).thenAnswer(inv -> {
+            CheckRunEntity run = inv.getArgument(0);
+            runStore.put(run.getId(), run);
+            return run;
+        });
+        when(runs.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(runs.findById(any())).thenAnswer(inv -> Optional.ofNullable(runStore.get(inv.getArgument(0))));
+        when(runs.findByTaskInstanceIdAndCommandId(any(), any())).thenAnswer(inv ->
+                runStore.values().stream()
+                        .filter(r -> r.getTaskInstanceId().equals(inv.getArgument(0))
+                                && Objects.equals(r.getCommandId(), inv.getArgument(1)))
+                        .findFirst());
+
+        when(executions.saveAndFlush(any())).thenAnswer(inv -> {
+            CheckExecutionEntity row = inv.getArgument(0);
+            executionStore.add(row);
+            return row;
+        });
+        when(executions.findByCheckRunIdOrderByStartedAtAsc(any())).thenAnswer(inv ->
+                executionStore.stream()
+                        .filter(r -> Objects.equals(r.getCheckRunId(), inv.getArgument(0)))
+                        .toList());
+
+        PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+        when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+
+        ObjectMapper mapper = new ObjectMapper();
         TaskCatalogService catalog = new TaskCatalogService(releases, loader);
-        engine = new CheckEngine(
-                new CheckerRegistry(List.of(new CommandExistsChecker())),
-                new AssertionEngine(), instances, steps, executions, evidence,
-                releases, catalog, coordinator, events, new ObjectMapper(), "120s");
+        ValidationPlanCompiler compiler = new ValidationPlanCompiler("120s");
+        ValidationExecutor executor = new NativeCheckerExecutor(
+                new CheckerRegistry(List.of(new CommandExistsChecker())), new AssertionEngine());
+        StepCompletionService completion = new StepCompletionService(steps, events);
+        CheckResultPersister persister = new CheckResultPersister(
+                runs, executions, evidence, steps, completion, events, mapper);
+        CheckCommandService commandService = new CheckCommandService(
+                instances, steps, runs, releases, catalog, compiler, events, mapper);
+        FinalCheckService finalCheckService = new FinalCheckService(
+                instances, steps, runs, releases, catalog, compiler, executor, persister,
+                completion, coordinator, events, txManager);
+        engine = new CheckEngine(commandService, persister, finalCheckService, executor,
+                coordinator, instances, steps, executions, evidence);
     }
 
     @Test
@@ -134,7 +195,11 @@ class CheckEngineTest {
         assertThat(outcome.stepStatus()).isEqualTo("IN_PROGRESS");
         assertThat(outcome.results()).hasSize(1);
         assertThat(outcome.results().get(0).status()).isEqualTo("FAILED");
+        assertThat(outcome.checkRunId()).isNotNull();
         assertThat(step1.getAttemptCount()).isEqualTo(1);
+        // run 粒度终态：FAILED 归学员
+        assertThat(runStore.values()).singleElement()
+                .satisfies(r -> assertThat(r.getStatus()).isEqualTo("FAILED"));
     }
 
     @Test
@@ -151,7 +216,8 @@ class CheckEngineTest {
         setUpExecutor(0);
         engine.runStepChecks(instanceId, "step-one", null, USER);
         step2.setStatus("AVAILABLE");
-        engine.runStepChecks(instanceId, "step-two", null, USER);
+        var second = engine.runStepChecks(instanceId, "step-two", null, USER);
+        assertThat(second.taskStatus()).isEqualTo("COMPLETED");
         assertThat(instance.getStatus()).isEqualTo("COMPLETED");
         assertThat(instance.getCompletedAt()).isNotNull();
     }
@@ -171,35 +237,28 @@ class CheckEngineTest {
     }
 
     @Test
-    void commandIdReplaysOriginalExecution() {
-        CheckExecutionEntity prior = new CheckExecutionEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", "cmd-dup");
-        prior.finish("PASSED", "done", null, "\"ok\"", null, 5);
-        when(executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, "cmd-dup"))
-                .thenReturn(List.of(prior));
+    void commandIdReplaysOriginalRun() {
+        setUpExecutor(0);
+        var first = engine.runStepChecks(instanceId, "step-one", "cmd-dup", USER);
 
         var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-dup", USER);
         assertThat(outcome.replayed()).isTrue();
+        assertThat(outcome.checkRunId()).isEqualTo(first.checkRunId()); // 重放返回原 run
         assertThat(outcome.results().get(0).status()).isEqualTo("PASSED");
-        assertThat(step1.getAttemptCount()).isEqualTo(0); // 重放不计新尝试
+        assertThat(step1.getAttemptCount()).isEqualTo(1); // 重放不计新尝试
+        assertThat(runStore).hasSize(1); // 不产生新 run
     }
 
     @Test
-    void commandIdReplayReturnsAllChecksOfTheTrigger() {
-        // 一次触发多个 check（共享 commandId）时，重放必须返回全部结果而非单行
-        CheckExecutionEntity first = new CheckExecutionEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", "cmd-multi");
-        first.finish("PASSED", "done", null, "\"ok\"", null, 5);
-        CheckExecutionEntity second = new CheckExecutionEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "c2", "MANUAL", "FAILED", "cmd-multi");
-        second.finish("FAILED", "missing", null, "\"\"", null, 3);
-        when(executions.findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(instanceId, "cmd-multi"))
-                .thenReturn(List.of(first, second));
+    void sameCommandIdWhileRunActiveConflicts() {
+        // 活动 run（QUEUED/RUNNING）+ 同 commandId → 409（run 粒度并发守卫）
+        CheckRunEntity active = new CheckRunEntity(
+                UUID.randomUUID(), instanceId, step1.getId(), "MANUAL", "RUNNING", "cmd-busy");
+        runStore.put(active.getId(), active);
 
-        var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-multi", USER);
-        assertThat(outcome.replayed()).isTrue();
-        assertThat(outcome.results()).hasSize(2);
-        assertThat(outcome.results().get(1).status()).isEqualTo("FAILED");
+        assertThatThrownBy(() -> engine.runStepChecks(instanceId, "step-one", "cmd-busy", USER))
+                .isInstanceOf(com.example.devsim.shared.error.ApiException.class)
+                .hasMessageContaining("already running");
     }
 
     @Test
@@ -209,6 +268,28 @@ class CheckEngineTest {
         var outcome = engine.runStepChecks(instanceId, "step-one", "cmd-timeout", USER);
         assertThat(outcome.results().get(0).status()).isEqualTo("TIMEOUT");
         assertThat(outcome.stepStatus()).isEqualTo("IN_PROGRESS");
+        assertThat(runStore.values()).singleElement()
+                .satisfies(r -> assertThat(r.getStatus()).isEqualTo("TIMEOUT"));
+    }
+
+    @Test
+    void executionExceptionMarksRunErrorAndReleasesStep() {
+        // 崩溃着陆态保护（ADR-001 P1 interim）：执行/持久化抛错 → run 置 ERROR、
+        // 步骤退回 IN_PROGRESS，不会被 uk_check_run_active_step 永久锁死。
+        // 直接打爆 executor 装配路径模拟执行期异常。
+        org.mockito.Mockito.doThrow(new IllegalStateException("coordinator down"))
+                .when(coordinator).executorFor(instanceId);
+
+        assertThatThrownBy(() -> engine.runStepChecks(instanceId, "step-one", "cmd-x", USER))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(runStore.values()).singleElement()
+                .satisfies(r -> assertThat(r.getStatus()).isEqualTo("ERROR"));
+        assertThat(step1.getStatus()).isEqualTo("IN_PROGRESS");
+
+        // 步骤已放开：换 commandId 可以重新触发
+        org.mockito.Mockito.doReturn(stubExecutor(0)).when(coordinator).executorFor(instanceId);
+        var retry = engine.runStepChecks(instanceId, "step-one", "cmd-y", USER);
+        assertThat(retry.stepStatus()).isEqualTo("PASSED");
     }
 
     @Test
@@ -253,7 +334,8 @@ class CheckEngineTest {
 
     private CheckExecutionEntity finishedRow(String commandId) {
         CheckExecutionEntity row = new CheckExecutionEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "c1", "MANUAL", "PASSED", commandId);
+                UUID.randomUUID(), UUID.randomUUID(), instanceId, step1.getId(), "c1",
+                "MANUAL", "PASSED", commandId);
         row.finish("PASSED", "done", null, "\"ok\"", null, 5);
         return row;
     }

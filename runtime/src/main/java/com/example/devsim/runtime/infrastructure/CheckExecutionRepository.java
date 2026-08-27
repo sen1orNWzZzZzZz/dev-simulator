@@ -12,6 +12,9 @@ public interface CheckExecutionRepository extends JpaRepository<CheckExecutionEn
     List<CheckExecutionEntity> findByTaskInstanceIdAndCommandIdOrderByStartedAtAsc(
             UUID taskInstanceId, String commandId);
 
+    /** 一个 CheckRun 的全部子执行（ADR-001 D4）；重放与详情按此还原顺序。 */
+    List<CheckExecutionEntity> findByCheckRunIdOrderByStartedAtAsc(UUID checkRunId);
+
     List<CheckExecutionEntity> findByStepInstanceIdOrderByStartedAtDesc(UUID stepInstanceId);
 
     List<CheckExecutionEntity> findByTaskInstanceIdOrderByStartedAtDesc(UUID taskInstanceId);

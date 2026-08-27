@@ -10,13 +10,17 @@ import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 import java.util.UUID;
 
-/** One check execution. Terminal states are written exactly once. */
+/** One check execution — child record of a CheckRun (ADR-001 D4). Terminal states are written exactly once. */
 @Entity
 @Table(name = "check_execution")
 public class CheckExecutionEntity {
 
     @Id
     private UUID id;
+
+    /** 所属 CheckRun；P1 前历史行为空（V4 回填后非空）。 */
+    @Column(name = "check_run_id")
+    private UUID checkRunId;
 
     @Column(name = "task_instance_id", nullable = false)
     private UUID taskInstanceId;
@@ -66,9 +70,10 @@ public class CheckExecutionEntity {
     protected CheckExecutionEntity() {
     }
 
-    public CheckExecutionEntity(UUID id, UUID taskInstanceId, UUID stepInstanceId, String checkKey,
-                                String triggerType, String status, String commandId) {
+    public CheckExecutionEntity(UUID id, UUID checkRunId, UUID taskInstanceId, UUID stepInstanceId,
+                                String checkKey, String triggerType, String status, String commandId) {
         this.id = id;
+        this.checkRunId = checkRunId;
         this.taskInstanceId = taskInstanceId;
         this.stepInstanceId = stepInstanceId;
         this.checkKey = checkKey;
@@ -78,6 +83,7 @@ public class CheckExecutionEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getCheckRunId() { return checkRunId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public UUID getStepInstanceId() { return stepInstanceId; }
     public String getCheckKey() { return checkKey; }

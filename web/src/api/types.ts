@@ -76,6 +76,8 @@ export interface StepCheckOutcome {
   replayed: boolean;
   results: CheckResultView[];
   taskStatus: InstanceStatus;
+  /** ADR-001 P1：本次触发的 CheckRun 聚合 id（重放时返回原 run） */
+  checkRunId?: string;
 }
 
 export interface TaskEvent {

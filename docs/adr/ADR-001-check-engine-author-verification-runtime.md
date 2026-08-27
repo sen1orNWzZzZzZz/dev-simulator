@@ -1,6 +1,6 @@
 # ADR-001：CheckEngine 与作者验证运行时重构（P0 决策冻结）
 
-- 状态：**待评审（Proposed → 评审通过后 Accepted）**
+- 状态：**Accepted（2026-08-27 用户批准开工；P1 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-CheckEngine与作者验证运行时重构设计.docx`（本 ADR 将其冻结为可执行决策）

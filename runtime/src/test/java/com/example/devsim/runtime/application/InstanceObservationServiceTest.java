@@ -124,7 +124,7 @@ class InstanceObservationServiceTest {
                         new OutboxEventEntity(UUID.randomUUID(), "task_instance", instanceId,
                                 "lease-warning", "{\"remainingSeconds\":42}")));
         CheckExecutionEntity exec = new CheckExecutionEntity(
-                UUID.randomUUID(), instanceId, UUID.randomUUID(), "c1", "MANUAL", "PASSED", null);
+                UUID.randomUUID(), null, instanceId, UUID.randomUUID(), "c1", "MANUAL", "PASSED", null);
         when(executions.findByTaskInstanceIdOrderByStartedAtDesc(instanceId)).thenReturn(List.of(exec));
         when(evidence.findByCheckExecutionId(exec.getId())).thenReturn(List.of(
                 new EvidenceEntity(UUID.randomUUID(), exec.getId(), "command-output",
