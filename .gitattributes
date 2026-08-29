@@ -1,0 +1,3 @@
+# 容器内执行/构建上下文文件必须保持 LF（Windows 工作区防 CRLF 破坏 bash 与镜像构建）
+*.sh text eol=lf
+deploy/images/**/Dockerfile text eol=lf

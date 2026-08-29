@@ -94,7 +94,9 @@ class FinalCheckServiceTest {
         TaskCatalogService catalog = new TaskCatalogService(releases, loader);
         service = new FinalCheckService(instances, steps, runs, releases, catalog,
                 new ValidationPlanCompiler("120s"), executor, persister, completion,
-                coordinator, events, txManager);
+                coordinator, events,
+                mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
+                txManager);
     }
 
     @Test

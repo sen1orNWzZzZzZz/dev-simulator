@@ -1,5 +1,6 @@
 package com.example.devsim.runtime.application;
 
+import com.example.devsim.runtime.application.activity.ActivityRecorder;
 import com.example.devsim.runtime.domain.StepStatus;
 import com.example.devsim.runtime.domain.TaskInstanceStateMachine;
 import com.example.devsim.runtime.domain.TaskInstanceStatus;
@@ -47,6 +48,7 @@ public class TaskRuntimeService {
     private final TaskCatalogService catalog;
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
+    private final ActivityRecorder activity;
     private final org.springframework.context.ApplicationEventPublisher springEvents;
     private final long maxRenewMinutes;
     private final Duration maxTotalLease;
@@ -60,7 +62,7 @@ public class TaskRuntimeService {
     public TaskRuntimeService(TaskInstanceRepository instances, StepInstanceRepository steps,
                               CheckExecutionRepository executions, TaskReleaseRepository releases,
                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
-                              EventPublisher events,
+                              EventPublisher events, ActivityRecorder activity,
                               org.springframework.context.ApplicationEventPublisher springEvents,
                               @Value("${devsim.lease.max-renew-minutes:60}") long maxRenewMinutes,
                               @Value("${devsim.lease.max-total-hours:8}") long maxTotalHours,
@@ -73,6 +75,7 @@ public class TaskRuntimeService {
         this.catalog = catalog;
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
+        this.activity = activity;
         this.springEvents = springEvents;
         this.maxRenewMinutes = maxRenewMinutes;
         this.maxTotalLease = Duration.ofHours(maxTotalHours);
@@ -105,6 +108,9 @@ public class TaskRuntimeService {
             if (active.isPresent()) {
                 log.info("Reusing active instance {} for user {} on release {}",
                         active.get().getId(), userId, releaseId);
+                // ADR-002 D5：租约期内重连是诊断相关的生命周期事件
+                activity.record(active.get().getId(), userId, null, "sandbox.reconnected",
+                        ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
                 return getView(active.get().getId(), userId);
             }
         }
@@ -198,7 +204,12 @@ public class TaskRuntimeService {
             sandboxCoordinator.destroy(instanceId);
         }
         // 实例已锁定该 release，重建豁免 PUBLISHED 校验（弃用任务的历史实例可重置但不可新建）
-        return doStart(userId, releaseId, null, false, false);
+        TaskInstanceView fresh = doStart(userId, releaseId, null, false, false);
+        // ADR-002 D5：reset 事件落在旧实例时间线上（新实例另起一条时间线）
+        activity.record(instanceId, userId, null, "sandbox.reset",
+                ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM,
+                Map.of("newInstanceId", fresh.instanceId().toString()));
+        return fresh;
     }
 
     /**
@@ -233,6 +244,9 @@ public class TaskRuntimeService {
         instances.save(instance);
         sandboxCoordinator.extendLease(instanceId, newExpires);
         events.publish("task_instance", instanceId, "lease-renewed",
+                Map.of("expiresAt", newExpires.toString()));
+        activity.record(instanceId, userId, null, "sandbox.renewed",
+                ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM,
                 Map.of("expiresAt", newExpires.toString()));
         return getView(instanceId, userId);
     }

@@ -3,6 +3,7 @@ package com.example.devsim.runtime.application.checks;
 import com.example.devsim.checker.domain.CheckResult;
 import com.example.devsim.checker.domain.CheckStatus;
 import com.example.devsim.checker.domain.ConditionEvaluator;
+import com.example.devsim.runtime.application.activity.ActivityRecorder;
 import com.example.devsim.runtime.domain.CheckRunStateMachine;
 import com.example.devsim.runtime.domain.CheckRunStatus;
 import com.example.devsim.runtime.infrastructure.CheckExecutionEntity;
@@ -43,24 +44,26 @@ public class CheckResultPersister {
     private final StepInstanceRepository steps;
     private final StepCompletionService completion;
     private final EventPublisher events;
+    private final ActivityRecorder activity;
     private final ObjectMapper jsonMapper;
 
     public CheckResultPersister(CheckRunRepository runs, CheckExecutionRepository executions,
                                 EvidenceRepository evidence, StepInstanceRepository steps,
                                 StepCompletionService completion, EventPublisher events,
-                                ObjectMapper jsonMapper) {
+                                ActivityRecorder activity, ObjectMapper jsonMapper) {
         this.runs = runs;
         this.executions = executions;
         this.evidence = evidence;
         this.steps = steps;
         this.completion = completion;
         this.events = events;
+        this.activity = activity;
         this.jsonMapper = jsonMapper;
     }
 
     @Transactional
     public PersistOutcome persist(UUID runId, TaskDefinition definition,
-                                  List<ValidationExecutor.ExecutedValidation> results) {
+                                  List<ValidationExecutor.ExecutedValidation> results, String userId) {
         CheckRunEntity run = runs.findById(runId)
                 .orElseThrow(() -> new IllegalStateException("CheckRun gone: " + runId));
         StepInstanceEntity step = steps.findById(run.getStepInstanceId())
@@ -83,6 +86,11 @@ public class CheckResultPersister {
             events.publish("task_instance", instanceId, "check-result", Map.of(
                     "stepId", stepKey, "checkId", v.checkId(),
                     "executionId", row.getId().toString(), "status", result.status().name()));
+            // ADR-002 D5：检查结果进操作时间线（同 TX-B）；summary 截断后过脱敏管线
+            activity.record(instanceId, userId, stepKey, "check.completed",
+                    ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
+                    Map.of("checkId", v.checkId(), "status", result.status().name(),
+                            "summary", result.summary() == null ? "" : abbreviate(result.summary(), 512)));
         }
 
         CheckRunStatus verdict = CheckRunVerdict.fromResults(raw);

@@ -81,7 +81,7 @@ public class CheckEngine {
             List<ValidationExecutor.ExecutedValidation> results =
                     validationExecutor.execute(begin.plan(), sandbox, instanceId, stepKey);
             CheckResultPersister.PersistOutcome persisted =
-                    persister.persist(begin.run().getId(), begin.definition(), results);
+                    persister.persist(begin.run().getId(), begin.definition(), results, userId);
             String taskStatus = persisted.allRequiredPassed()
                     ? finalCheckService.runFinalChecks(instanceId)
                     : instances.findById(instanceId).orElseThrow().getStatus();

@@ -86,6 +86,28 @@ export interface TaskEvent {
   payload: Record<string, unknown>;
 }
 
+/* ---- ADR-002 P1 操作事件（答疑 Agent 数据面） ---- */
+
+export interface TrackActivityRequest {
+  eventType: 'step.selected' | 'hint.opened';
+  stepKey?: string;
+  payload?: Record<string, unknown>;
+  /** 客户端生成的幂等键：双击/重试不产生重复事件 */
+  eventId: string;
+}
+
+export interface ActivityEventView {
+  cursor: number;
+  eventType: string;
+  source: string;
+  trust: 'PLATFORM' | 'USER_REPORTED' | 'UNTRUSTED';
+  stepKey: string | null;
+  /** 源侧幂等键；terminal.command.completed 的 payload.cmdId 引用对应 started 的 eventId */
+  eventId: string;
+  payloadJson: string | null;
+  occurredAt: string;
+}
+
 /* ---- M2 评审/发布（docs §9.1） ---- */
 
 export type ReleaseStatus =

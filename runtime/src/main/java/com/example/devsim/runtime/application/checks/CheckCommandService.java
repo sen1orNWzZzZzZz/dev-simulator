@@ -1,5 +1,6 @@
 package com.example.devsim.runtime.application.checks;
 
+import com.example.devsim.runtime.application.activity.ActivityRecorder;
 import com.example.devsim.runtime.domain.CheckRunStateMachine;
 import com.example.devsim.runtime.domain.CheckRunStatus;
 import com.example.devsim.runtime.domain.StepStateMachine;
@@ -52,12 +53,13 @@ public class CheckCommandService {
     private final TaskCatalogService catalog;
     private final ValidationPlanCompiler compiler;
     private final EventPublisher events;
+    private final ActivityRecorder activity;
     private final ObjectMapper jsonMapper;
 
     public CheckCommandService(TaskInstanceRepository instances, StepInstanceRepository steps,
                                CheckRunRepository runs, TaskReleaseRepository releases,
                                TaskCatalogService catalog, ValidationPlanCompiler compiler,
-                               EventPublisher events, ObjectMapper jsonMapper) {
+                               EventPublisher events, ActivityRecorder activity, ObjectMapper jsonMapper) {
         this.instances = instances;
         this.steps = steps;
         this.runs = runs;
@@ -65,6 +67,7 @@ public class CheckCommandService {
         this.catalog = catalog;
         this.compiler = compiler;
         this.events = events;
+        this.activity = activity;
         this.jsonMapper = jsonMapper;
     }
 
@@ -130,6 +133,15 @@ public class CheckCommandService {
         steps.save(step);
         events.publish("task_instance", instanceId, "step-status",
                 Map.of("stepId", stepKey, "status", "CHECKING"));
+        // ADR-002 D5：检测触发进入操作时间线（同 TX-A 提交/回滚）；replayed 路径在上游已 return
+        Map<String, Object> activityPayload = new java.util.LinkedHashMap<>();
+        activityPayload.put("checkRunId", run.getId().toString());
+        if (commandId != null) {
+            activityPayload.put("commandId", commandId);
+        }
+        activityPayload.put("checks", plan.checks().stream().map(p -> p.definition().id()).toList());
+        activity.record(instanceId, instance.getUserId(), stepKey, "check.requested",
+                ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM, activityPayload);
         return new BeginOutcome(run, plan, definition, false);
     }
 

@@ -1,5 +1,6 @@
 package com.example.devsim.runtime.application;
 
+import com.example.devsim.runtime.application.activity.ActivityRecorder;
 import com.example.devsim.runtime.domain.StepStatus;
 import com.example.devsim.runtime.domain.TaskInstanceStatus;
 import com.example.devsim.runtime.infrastructure.StepInstanceEntity;
@@ -47,11 +48,12 @@ public class InstanceProvisioner {
     private final TaskCatalogService catalog;
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
+    private final ActivityRecorder activity;
 
     public InstanceProvisioner(TaskInstanceRepository instances, StepInstanceRepository steps,
                                TaskReleaseRepository releases, TaskDefinitionRepository definitions,
                                TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
-                               EventPublisher events) {
+                               EventPublisher events, ActivityRecorder activity) {
         this.instances = instances;
         this.steps = steps;
         this.releases = releases;
@@ -59,6 +61,7 @@ public class InstanceProvisioner {
         this.catalog = catalog;
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
+        this.activity = activity;
     }
 
     /** Fired by TaskRuntimeService inside the start transaction; consumed AFTER_COMMIT. */
@@ -103,6 +106,9 @@ public class InstanceProvisioner {
 
             unlockRootSteps(instanceId, def);
             events.publish("task_instance", instanceId, "sandbox-status", Map.of("status", "RUNNING"));
+            // ADR-002 D5：沙箱就绪进入操作时间线（答疑可据此区分"还没开始操作"与"操作缺失"）
+            activity.record(instanceId, instance.getUserId(), null, "sandbox.started",
+                    ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
             log.info("Instance {} RUNNING", instanceId);
         } catch (Exception e) {
             log.error("Provision failed for instance {}: {}", instanceId, e.getMessage());

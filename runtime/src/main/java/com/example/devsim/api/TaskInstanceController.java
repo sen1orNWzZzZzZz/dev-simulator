@@ -2,6 +2,7 @@ package com.example.devsim.api;
 
 import com.example.devsim.runtime.application.CheckEngine;
 import com.example.devsim.runtime.application.TaskRuntimeService;
+import com.example.devsim.runtime.application.activity.TaskActivityService;
 import com.example.devsim.task.application.TaskCatalogService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Profile;
@@ -11,9 +12,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Student-facing REST API (docs §12.1). Callers are authenticated via bearer token. */
@@ -25,13 +28,16 @@ public class TaskInstanceController {
     private final TaskCatalogService catalog;
     private final TaskRuntimeService runtime;
     private final CheckEngine checkEngine;
+    private final TaskActivityService activity;
     private final CurrentUser currentUser;
 
     public TaskInstanceController(TaskCatalogService catalog, TaskRuntimeService runtime,
-                                  CheckEngine checkEngine, CurrentUser currentUser) {
+                                  CheckEngine checkEngine, TaskActivityService activity,
+                                  CurrentUser currentUser) {
         this.catalog = catalog;
         this.runtime = runtime;
         this.checkEngine = checkEngine;
+        this.activity = activity;
         this.currentUser = currentUser;
     }
 
@@ -91,6 +97,34 @@ public class TaskInstanceController {
             HttpServletRequest request) {
         return ApiResponse.of(
                 runtime.renew(id, currentUser.require(), body != null ? body.minutes() : null), request);
+    }
+
+    /**
+     * ADR-002 D5：UI 操作事件上报（step.selected / hint.opened，USER_REPORTED）。
+     * 幂等：客户端 eventId 重复提交静默成功。
+     */
+    @PostMapping("/task-instances/{id}/activity")
+    public ApiResponse<Map<String, Boolean>> trackActivity(
+            @PathVariable UUID id, @RequestBody TrackActivityRequest body,
+            HttpServletRequest request) {
+        activity.trackUiEvent(id, currentUser.require(), body.eventType(),
+                body.stepKey(), body.eventId(), body.payload());
+        return ApiResponse.of(Map.of("recorded", true), request);
+    }
+
+    /** ADR-002 D5：操作时间线（owner 或观察角色；afterCursor 增量分页）。 */
+    @GetMapping("/task-instances/{id}/activity")
+    public ApiResponse<List<TaskActivityService.ActivityEventView>> activityTimeline(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "0") long afterCursor,
+            @RequestParam(required = false) Integer limit,
+            HttpServletRequest request) {
+        return ApiResponse.of(activity.timeline(
+                id, currentUser.require(), currentUser.role(), afterCursor, limit), request);
+    }
+
+    public record TrackActivityRequest(String eventType, String stepKey,
+                                       Map<String, Object> payload, String eventId) {
     }
 
     public record StartRequest(UUID releaseId) {

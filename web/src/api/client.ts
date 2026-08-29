@@ -1,6 +1,7 @@
 import type {
-  CatalogEntry, DefinitionView, ImportResult, InstanceDetail, InstanceListItem,
-  ReleaseView, ReviewDetail, StepCheckOutcome, TaskInstanceView,
+  ActivityEventView, CatalogEntry, DefinitionView, ImportResult, InstanceDetail,
+  InstanceListItem, ReleaseView, ReviewDetail, StepCheckOutcome, TaskInstanceView,
+  TrackActivityRequest,
 } from './types';
 
 interface Envelope<T> { data: T; requestId: string; timestamp: string }
@@ -79,6 +80,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(minutes != null ? { minutes } : {}),
     }),
+
+  /* ---- ADR-002 P1 操作事件 ---- */
+
+  trackActivity: (instanceId: string, body: TrackActivityRequest) =>
+    request<{ recorded: boolean }>(`/api/task-instances/${instanceId}/activity`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  activityTimeline: (instanceId: string, afterCursor = 0, limit?: number) =>
+    request<ActivityEventView[]>(
+      `/api/task-instances/${instanceId}/activity?afterCursor=${afterCursor}${limit ? `&limit=${limit}` : ''}`),
 
   /* ---- M2 评审/发布（docs §9.1） ---- */
 

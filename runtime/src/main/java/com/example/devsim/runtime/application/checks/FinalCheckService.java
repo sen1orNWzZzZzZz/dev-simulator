@@ -2,6 +2,7 @@ package com.example.devsim.runtime.application.checks;
 
 import com.example.devsim.checker.domain.CheckResult;
 import com.example.devsim.checker.domain.CheckStatus;
+import com.example.devsim.runtime.application.activity.ActivityRecorder;
 import com.example.devsim.runtime.domain.CheckRunStateMachine;
 import com.example.devsim.runtime.domain.CheckRunStatus;
 import com.example.devsim.runtime.domain.StepStateMachine;
@@ -56,6 +57,7 @@ public class FinalCheckService {
     private final StepCompletionService completion;
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
+    private final ActivityRecorder activity;
     private final TransactionTemplate tx;
 
     public FinalCheckService(TaskInstanceRepository instances, StepInstanceRepository steps,
@@ -63,7 +65,8 @@ public class FinalCheckService {
                              TaskCatalogService catalog, ValidationPlanCompiler compiler,
                              ValidationExecutor executor, CheckResultPersister persister,
                              StepCompletionService completion, SandboxCoordinator sandboxCoordinator,
-                             EventPublisher events, PlatformTransactionManager txManager) {
+                             EventPublisher events, ActivityRecorder activity,
+                             PlatformTransactionManager txManager) {
         this.instances = instances;
         this.steps = steps;
         this.runs = runs;
@@ -75,6 +78,7 @@ public class FinalCheckService {
         this.completion = completion;
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
+        this.activity = activity;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -99,6 +103,9 @@ public class FinalCheckService {
             return instances.findById(instanceId).orElseThrow().getStatus();
         }
 
+        // 纯函数编译提前：TX-A′ 内即可带上计划快照与 check 列表
+        ValidationPlan plan = compiler.compileChecks(finals);
+
         CheckRunEntity run;
         try {
             // TX-A′：建 final run（saveAndFlush 让 uk_check_run_active_final 冲突在事务内暴露）
@@ -108,7 +115,13 @@ public class FinalCheckService {
                 r.setPlanJson(null);
                 CheckRunStateMachine.assertTransition(CheckRunStatus.QUEUED, CheckRunStatus.RUNNING);
                 r.markRunning();
-                return runs.saveAndFlush(r);
+                CheckRunEntity saved = runs.saveAndFlush(r);
+                // ADR-002 D5：finalChecks 触发进操作时间线（stepKey=null 实例级，final 标记）
+                activity.record(instanceId, instance.getUserId(), null, "check.requested",
+                        ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
+                        Map.of("checkRunId", saved.getId().toString(), "final", true,
+                                "checks", plan.checks().stream().map(p -> p.definition().id()).toList()));
+                return saved;
             });
         } catch (DataIntegrityViolationException e) {
             // 并发完成路径：另一触发已在跑 finalChecks —— 良性重复，直接跳过
@@ -119,7 +132,6 @@ public class FinalCheckService {
             return instances.findById(instanceId).orElseThrow().getStatus();
         }
 
-        ValidationPlan plan = compiler.compileChecks(finals);
         SandboxExecutor sandbox = sandboxCoordinator.executorFor(instanceId);
         List<ValidationExecutor.ExecutedValidation> results = executor.execute(plan, sandbox, instanceId, null);
 
@@ -133,6 +145,14 @@ public class FinalCheckService {
                     events.publish("task_instance", instanceId, "check-result", Map.of(
                             "checkId", v.checkId(), "executionId", row.getId().toString(),
                             "status", v.result().status().name(), "final", true));
+                    // ADR-002 D5：finalChecks 结果进操作时间线（实例级事件，stepKey=null）
+                    activity.record(instanceId, instance.getUserId(), null, "check.completed",
+                            ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
+                            Map.of("checkId", v.checkId(), "status", v.result().status().name(),
+                                    "final", true,
+                                    "summary", v.result().summary() == null ? ""
+                                            : v.result().summary().substring(0,
+                                                    Math.min(512, v.result().summary().length()))));
                 }
                 CheckRunStatus verdict = CheckRunVerdict.fromResults(raw);
                 CheckRunStateMachine.assertTransition(CheckRunStatus.RUNNING, verdict);

@@ -87,7 +87,9 @@ class CheckCommandServiceTest {
 
         TaskCatalogService catalog = new TaskCatalogService(releases, loader);
         service = new CheckCommandService(instances, steps, runs, releases, catalog,
-                new ValidationPlanCompiler("120s"), events, new ObjectMapper());
+                new ValidationPlanCompiler("120s"), events,
+                mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
+                new ObjectMapper());
     }
 
     @Test

@@ -84,7 +84,9 @@ class CheckResultPersisterTest {
 
         StepCompletionService completion = new StepCompletionService(steps, events);
         persister = new CheckResultPersister(runs, executions, evidence, steps, completion,
-                events, new ObjectMapper());
+                events,
+                mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
+                new ObjectMapper());
     }
 
     @Test
@@ -95,7 +97,7 @@ class CheckResultPersisterTest {
                         com.example.devsim.checker.domain.Evidence.Sensitivity.PUBLIC, false)));
 
         var outcome = persister.persist(run.getId(), definition,
-                List.of(new ValidationExecutor.ExecutedValidation("c1", result)));
+                List.of(new ValidationExecutor.ExecutedValidation("c1", result)), "student-1");
 
         ArgumentCaptor<CheckExecutionEntity> rowCaptor = ArgumentCaptor.forClass(CheckExecutionEntity.class);
         verify(executions).saveAndFlush(rowCaptor.capture());
@@ -117,7 +119,7 @@ class CheckResultPersisterTest {
         CheckResult failed = CheckResult.failed("missing", "bash", "", List.of());
 
         var outcome = persister.persist(run.getId(), definition,
-                List.of(new ValidationExecutor.ExecutedValidation("c1", failed)));
+                List.of(new ValidationExecutor.ExecutedValidation("c1", failed)), "student-1");
 
         assertThat(run.getStatus()).isEqualTo("FAILED");
         assertThat(step1.getStatus()).isEqualTo("IN_PROGRESS");
@@ -130,7 +132,8 @@ class CheckResultPersisterTest {
         // 有 FAILED 优先归学员（TIMEOUT 不吞掉学员失败）；聚合规则与 V4 回填一致
         var outcome = persister.persist(run.getId(), definition, List.of(
                 new ValidationExecutor.ExecutedValidation("c1", CheckResult.timeout("t", List.of())),
-                new ValidationExecutor.ExecutedValidation("c1", CheckResult.failed("f", null, null, List.of()))));
+                new ValidationExecutor.ExecutedValidation("c1", CheckResult.failed("f", null, null, List.of()))),
+                "student-1");
         assertThat(run.getStatus()).isEqualTo("FAILED");
         assertThat(outcome.executions()).hasSize(2);
     }

@@ -56,6 +56,19 @@ export function LabPage() {
     if (next && next.status !== 'LOCKED') setSelectedStep(next);
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ADR-002 P1：仅显式点击上报 step.selected（自动选中不算用户操作）；
+  // fire-and-forget，失败静默不阻塞 UI；eventId 客户端生成，双击/重试幂等。
+  const handleSelectStep = (step: StepView) => {
+    setSelectedStep(step);
+    if (instanceId) {
+      api.trackActivity(instanceId, {
+        eventType: 'step.selected',
+        stepKey: step.stepId,
+        eventId: crypto.randomUUID(),
+      }).catch(() => {});
+    }
+  };
+
   const reset = useMutation({
     mutationFn: () => api.resetInstance(instanceId!),
     onSuccess: (fresh) => {
@@ -147,7 +160,7 @@ export function LabPage() {
       {/* 三栏布局（§3.2.1） */}
       <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr 340px', flex: 1, minHeight: 0 }}>
         <aside style={{ overflow: 'auto', padding: 12, borderRight: '1px solid var(--border)' }}>
-          <StepsSidebar steps={view.steps} selectedId={selectedStep?.stepId ?? null} onSelect={setSelectedStep} />
+          <StepsSidebar steps={view.steps} selectedId={selectedStep?.stepId ?? null} onSelect={handleSelectStep} />
         </aside>
         <main style={{ minWidth: 0, minHeight: 0 }}>
           <TerminalView instanceId={view.instanceId} active={running} />

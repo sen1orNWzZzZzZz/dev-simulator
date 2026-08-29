@@ -13,6 +13,9 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
 
+    /** ADR-002 P1：shell 活动采集器轮询的运行中实例。 */
+    List<TaskInstanceEntity> findByStatus(String status);
+
     /** 重连语义：用户在指定 release 上最新的活跃实例（存在即复用，不新建沙箱）。 */
     Optional<TaskInstanceEntity> findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
             String userId, UUID releaseId, List<String> statuses);

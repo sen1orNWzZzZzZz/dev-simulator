@@ -93,7 +93,9 @@ class TaskRuntimeServiceRenewTest {
 
         TaskCatalogService catalog = new TaskCatalogService(releases, loader);
         service = new TaskRuntimeService(instances, steps, executions, releases, catalog,
-                coordinator, events, mock(ApplicationEventPublisher.class),
+                coordinator, events,
+                mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
+                mock(ApplicationEventPublisher.class),
                 60, 8, "5m", 3);
     }
 

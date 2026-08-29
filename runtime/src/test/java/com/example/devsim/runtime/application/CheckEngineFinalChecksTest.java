@@ -148,13 +148,14 @@ class CheckEngineFinalChecksTest {
         ValidationExecutor validationExecutor = new NativeCheckerExecutor(
                 new CheckerRegistry(List.of(new CommandExistsChecker())), new AssertionEngine());
         StepCompletionService completion = new StepCompletionService(steps, events);
+        var activity = mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class);
         CheckResultPersister persister = new CheckResultPersister(
-                runs, executions, evidence, steps, completion, events, mapper);
+                runs, executions, evidence, steps, completion, events, activity, mapper);
         CheckCommandService commandService = new CheckCommandService(
-                instances, steps, runs, releases, catalog, compiler, events, mapper);
+                instances, steps, runs, releases, catalog, compiler, events, activity, mapper);
         FinalCheckService finalCheckService = new FinalCheckService(
                 instances, steps, runs, releases, catalog, compiler, validationExecutor, persister,
-                completion, coordinator, events, txManager);
+                completion, coordinator, events, activity, txManager);
         engine = new CheckEngine(commandService, persister, finalCheckService, validationExecutor,
                 coordinator, instances, steps, executions, evidence);
     }

@@ -1,6 +1,6 @@
 # ADR-002：沙箱答疑 Agent 与多任务 Session 隔离（P0 决策冻结）
 
-- 状态：**待评审（Proposed → 评审通过后 Accepted）**
+- 状态：**Accepted（2026-08-29 用户批准推进；P1 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-沙箱答疑Agent与多任务Session隔离设计.docx`（本 ADR 将其冻结为可执行决策）
@@ -39,6 +39,11 @@
 - 命令在 shell 执行边界采集（workspace 镜像内置只读 shell integration，preexec/precmd 或 OSC 133 → `/run/devsim/activity.sock`）；shell 事件标 `UNTRUSTED`，只用于答疑，永不用于评分；
 - 入库前脱敏：含 token/password/Authorization/私钥/高熵值时只留命令类别 + 参数位置 + 摘要哈希；输出仅留脱敏后尾部 4–16 KiB；
 - 交互式 TUI 只记"进入交互程序"，不猜内部操作。
+
+> **P1 实施注记（2026-08-29，对 D5 采集通道的两处落地裁定）**：
+> 1. **采集通道**：`/run/devsim/activity.sock` 改为"容器内 JSONL 文件（`/var/log/devsim-activity/events.jsonl`）+ 平台侧轮询回收"。理由：Windows 开发机（Docker Desktop）无法把宿主机 unix socket 绑定挂载进容器；不新增任何挂载面，复用既有 `SandboxExecutor` exec 通道做两段式 `mv/cat/rm` 回收，配合 `event_id` 唯一约束做到 crash-safe at-least-once。语义不变：shell 事件仍标 `UNTRUSTED`，只供答疑、永不评分；hook 内置于镜像（`/etc/devsim/activity-hook.sh`，DEBUG trap + PROMPT_COMMAND，每回车至多一条，整行取 `history 1`）。
+> 2. **单调游标**：`task_activity_event.cursor` 用 `bigint generated always as identity`——本库首个 DB 生成列（既有约定全为应用生成 uuid）。理由：RFC 要求单调 cursor 做增量窗口，DB identity 是唯一不依赖应用协调的方案；append-only 表无回写，rollback 空洞对 `afterCursor >` 语义无害。时间线一律按 cursor 排序，`occurred_at`（UNTRUSTED 源可伪造）仅作展示。
+> 3. 已知边界（UNTRUSTED 语义容忍）：学生可 `trap - DEBUG`/伪造/重写容器内缓冲文件；`HISTCONTROL=ignorespace` 前导空格命令不采集；容器销毁带走未收缓冲。`terminal.output.summary`（PTY 输出窗口）推迟到 P2 随 Terminal Broker 环形缓冲一起做。
 
 ### D6 上下文快照
 每轮开始生成不可变 `QaContextSnapshot v1`（任务/当前步骤/最近检查/活动游标窗口/策略）；任务定义与终端数据视为**不可信内容**，以带类型 content block 注入，不拼进 system policy；生成期间任务状态变化不刷新当前轮快照。
