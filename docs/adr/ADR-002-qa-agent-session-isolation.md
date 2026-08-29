@@ -1,6 +1,6 @@
 # ADR-002：沙箱答疑 Agent 与多任务 Session 隔离（P0 决策冻结）
 
-- 状态：**Accepted（2026-08-29 用户批准推进；P1 已落地）**
+- 状态：**Accepted（2026-08-29 用户批准推进；P1 已落地，P2 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-沙箱答疑Agent与多任务Session隔离设计.docx`（本 ADR 将其冻结为可执行决策）
@@ -53,6 +53,14 @@ Agent 超时/模型不可用/Harness 损坏/采集缺失/输出策略命中 → 
 
 ### D8 持久化与审计
 `qa_session` / `qa_turn`（含 context_snapshot_hash、cursor 区间、policy_version、token 用量、finish_reason）/ `qa_tool_audit`（工具名、request_hash、resource_scope、decision）。审计**不保存模型隐藏推理**。数据分级：PUBLIC_TASK / STUDENT_PRIVATE / AUTHOR_PRIVATE（禁入模型）/ PLATFORM_SECRET（禁采集）。默认保留 30 天，支持按 session 精确删除。
+
+> **P2 实施注记（2026-08-29，会话骨架落地裁定）**：
+> 1. **同步 200 代替 RFC 的 202+streamUrl**：P2 stub Agent 进程内毫秒级返回，无流式必要；`POST /api/task-instances/{id}/qa/turns` 同步返回终态轮次（commandId 幂等重放语义不变，`replayed=true` 返回原轮次）。202+streamUrl、cancel 端点、EventSink 流式回调随 P3 真实 Harness 一起回归（ADR-001 D10"先同步后异步"先例）；`qa_turn` 已保留 `CANCELLED` 枚举值，P3 接入不改库。
+> 2. **`qa_tool_audit` 推迟 P3**：stub 零工具调用，上下文证据由 `qa_turn.context_snapshot_hash` + cursor 区间承载，D8 审计意图未丢失。
+> 3. **每 session 至多一个活跃轮次（409 QA_TURN_IN_PROGRESS）必须 TX-A 先提交 RUNNING 行**：单事务内 save→harness→置终态会让 RUNNING 行从不对其他事务可见，并发 insert 在部分唯一索引上阻塞后重检通过，409 形同虚设。落地结构对齐 CheckEngine 门面：`QaTurnCommand`(TX-A，saveAndFlush + DIVE→409) → 事务外快照+harness（D6/D7：事务内不触碰网络）→ `QaTurnCompleter`(TX-B)。
+> 4. **孤儿 RUNNING 轮次的 interim 保护**：TX-A 提交后 JVM 崩溃 → 轮次停在 RUNNING 会永久 409 该 session；P6 reaper 前，`begin` 发现 RUNNING 超过 5 分钟先置 FAILED(`QA_TURN_ORPHANED`) 再放行。
+> 5. **显式 stepKey 不属于实例返回 400 QA_STEP_UNKNOWN**（提示性参数而非资源寻址，与 check 触发的 404 区分）。观察角色（INSTRUCTOR/PLATFORM_ADMIN）读 QA session 推迟（P2 仅属主，loadOwned 404 模式）。
+> 6. **快照 hash 确定性**：QaContextSnapshot 逐层 LinkedHashMap 构建（Jackson 不保证 HashMap 键序），sha256 落 qa_turn；单测断言同输入两次构建相等。`sessionView` 未提问过返回 200 空会话（sessionId=null），前端据此渲染身份声明块。
 
 ### D9 部署形态
 Agent 运行于平台管理的受限 `qa-agent` 容器（非学生 workspace）：非 root、只读 root fs、cap-drop ALL、无 Docker socket、无宿主挂载、**不加入任何任务实例网络**；仅可访问 Context Gateway 与 LLM Gateway；session 存储独立加密卷。首期单 Gateway + 单 Harness worker，session 级互斥锁；扩容走 worker 池 + harnessSessionId 一致性哈希，跨 worker 迁移只能回放恢复。

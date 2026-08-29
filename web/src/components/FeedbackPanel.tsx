@@ -2,21 +2,23 @@ import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { CheckResultView, StepCheckOutcome, StepView } from '../api/types';
+import { QaTab } from './QaTab';
 
 const STATUS_BADGE: Record<string, string> = {
   PASSED: 'b-run', FAILED: 'b-fail', ERROR: 'b-error', TIMEOUT: 'b-fail',
 };
 
 /**
- * 右侧目标与反馈面板（前端文档 §3.2.5 的 M1 子集：目标 + 检测结果两个 Tab）。
- * 证据先于文案：FAILED 展示 expected/actual；ERROR/TIMEOUT 明确提示不计入失败。
+ * 右侧面板（目标 + 检测结果 + 答疑 三个 Tab）。
+ * ADR-002 P2：答疑不依赖选中步骤，!step 守卫下沉到 goal/results 内容内部，
+ * tab 栏与答疑 tab 无条件渲染。
  */
 export function FeedbackPanel({ instanceId, step, onOutcome }: {
   instanceId: string;
   step: StepView | null;
   onOutcome: (outcome: StepCheckOutcome) => void;
 }) {
-  const [tab, setTab] = useState<'goal' | 'results'>('goal');
+  const [tab, setTab] = useState<'goal' | 'results' | 'qa'>('goal');
   const [lastOutcome, setLastOutcome] = useState<StepCheckOutcome | null>(null);
 
   const runChecks = useMutation({
@@ -30,20 +32,17 @@ export function FeedbackPanel({ instanceId, step, onOutcome }: {
 
   useEffect(() => {
     setLastOutcome(null);
-    setTab('goal');
+    // 切换步骤时答疑 tab 保持（会话是实例级的，不随步骤选择重置）
+    setTab((t) => (t === 'qa' ? 'qa' : 'goal'));
   }, [step?.stepId]);
 
-  if (!step) {
-    return <div className="card muted">从左侧选择一个步骤</div>;
-  }
-
-  const canCheck = step.status === 'AVAILABLE' || step.status === 'IN_PROGRESS';
-  const checking = step.status === 'CHECKING' || runChecks.isPending;
+  const canCheck = step != null && (step.status === 'AVAILABLE' || step.status === 'IN_PROGRESS');
+  const checking = step?.status === 'CHECKING' || runChecks.isPending;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ display: 'flex', gap: 0, borderBottom: '1px solid var(--border)' }}>
-        {(['goal', 'results'] as const).map((t) => (
+        {(['goal', 'results', 'qa'] as const).map((t) => (
           <button
             key={t}
             className="btn"
@@ -53,14 +52,16 @@ export function FeedbackPanel({ instanceId, step, onOutcome }: {
               color: tab === t ? 'var(--accent)' : 'var(--muted)', textTransform: 'none',
             }}
           >
-            {t === 'goal' ? '目标' : '检测结果'}
+            {t === 'goal' ? '目标' : t === 'results' ? '检测结果' : '答疑'}
             {t === 'results' && lastOutcome && ` (${lastOutcome.results.length})`}
           </button>
         ))}
       </div>
 
       <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
-        {tab === 'goal' && (
+        {tab === 'goal' && (!step ? (
+          <p className="muted">从左侧选择一个步骤</p>
+        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <section>
               <h4 style={{ color: 'var(--white)', marginBottom: 4 }}>目标</h4>
@@ -77,9 +78,11 @@ export function FeedbackPanel({ instanceId, step, onOutcome }: {
               </section>
             )}
           </div>
-        )}
+        ))}
 
-        {tab === 'results' && (
+        {tab === 'results' && (!step ? (
+          <p className="muted">从左侧选择一个步骤</p>
+        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {!lastOutcome && <p className="muted">尚未运行检测</p>}
             {lastOutcome?.replayed && <p className="muted">（幂等重放：与上次结果相同）</p>}
@@ -88,24 +91,28 @@ export function FeedbackPanel({ instanceId, step, onOutcome }: {
               <p style={{ color: 'var(--error)' }}>存在平台异常（ERROR/TIMEOUT），不计入失败，可重试。</p>
             )}
           </div>
-        )}
+        ))}
+
+        {tab === 'qa' && <QaTab instanceId={instanceId} stepKey={step?.stepId ?? null} />}
       </div>
 
-      <div style={{ padding: 12, borderTop: '1px solid var(--border)' }}>
-        <button
-          className="btn btn-primary"
-          style={{ width: '100%' }}
-          disabled={!canCheck || checking}
-          onClick={() => runChecks.mutate()}
-        >
-          {checking ? '检测中…' : '运行检测'}
-        </button>
-        {runChecks.isError && (
-          <p style={{ color: 'var(--blocked)', marginTop: 8 }}>
-            检测请求失败：{(runChecks.error as Error).message}
-          </p>
-        )}
-      </div>
+      {tab !== 'qa' && (
+        <div style={{ padding: 12, borderTop: '1px solid var(--border)' }}>
+          <button
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            disabled={!canCheck || checking}
+            onClick={() => runChecks.mutate()}
+          >
+            {checking ? '检测中…' : '运行检测'}
+          </button>
+          {runChecks.isError && (
+            <p style={{ color: 'var(--blocked)', marginTop: 8 }}>
+              检测请求失败：{(runChecks.error as Error).message}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

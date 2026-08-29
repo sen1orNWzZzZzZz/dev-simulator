@@ -1,0 +1,60 @@
+package com.example.devsim.runtime.application.qa;
+
+import com.example.devsim.runtime.infrastructure.QaSessionRepository;
+import com.example.devsim.runtime.infrastructure.QaTurnEntity;
+import com.example.devsim.runtime.infrastructure.QaTurnRepository;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+/**
+ * ADR-002 P2 事务 B：轮次终态回写。harness 调用（事务外）结束后，
+ * 在本短事务内回写 COMPLETED/FAILED + 快照 hash + cursor 窗口 +
+ * 会话消费进度（lastActivityCursor/lastTurnAt）。
+ */
+@Service
+@Profile("!cli")
+public class QaTurnCompleter {
+
+    private final QaTurnRepository turns;
+    private final QaSessionRepository sessions;
+
+    public QaTurnCompleter(QaTurnRepository turns, QaSessionRepository sessions) {
+        this.turns = turns;
+        this.sessions = sessions;
+    }
+
+    /** 成功回写；轮次已非 RUNNING（如被并发清理）时跳过，返回库里最新状态。 */
+    @Transactional
+    public QaTurnEntity complete(UUID turnId, QaContextSnapshotBuilder.BuiltSnapshot snapshot,
+                                 QaAgentHarness.QaTurnResult result, long latencyMs,
+                                 String modelProvider, String model) {
+        QaTurnEntity turn = turns.findById(turnId).orElseThrow();
+        if (!QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+            return turn;
+        }
+        turn.complete(result.assistantMessage(), snapshot.sha256(),
+                snapshot.fromCursor(), snapshot.toCursor(), QaPolicy.MAX_HINT_LEVEL,
+                modelProvider, model, result.finishReason(),
+                result.promptTokens(), result.completionTokens(), latencyMs);
+        turns.save(turn);
+        sessions.findById(turn.getQaSessionId()).ifPresent(session -> {
+            session.recordTurn(snapshot.toCursor());
+            sessions.save(session);
+        });
+        return turn;
+    }
+
+    /** 失败回写（best-effort 由调用方保证 catch）：harness/快照异常时把轮次置 FAILED。 */
+    @Transactional
+    public void failBestEffort(UUID turnId, String errorCode) {
+        QaTurnEntity turn = turns.findById(turnId).orElse(null);
+        if (turn == null || !QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+            return;
+        }
+        turn.fail(errorCode);
+        turns.save(turn);
+    }
+}

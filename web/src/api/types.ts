@@ -108,6 +108,42 @@ export interface ActivityEventView {
   occurredAt: string;
 }
 
+/* ---- ADR-002 P2 答疑会话 ---- */
+
+export interface QaContextInfo {
+  activityCount: number;
+  latestCheckSummary?: string | null;
+  fromCursor: number;
+  toCursor: number;
+  truncated: boolean;
+}
+
+export interface QaTurnView {
+  turnId: string;
+  qaSessionId: string;
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  assistantMessage?: string | null;
+  finishReason?: string | null;
+  /** 幂等重放：与上次结果相同（此时 contextInfo 为 null） */
+  replayed: boolean;
+  contextInfo?: QaContextInfo | null;
+  createdAt: string;
+}
+
+export interface QaMessageView {
+  role: 'user' | 'assistant';
+  content: string;
+  at: string;
+}
+
+export interface QaSessionView {
+  /** null = 尚未提问过（前端展示身份声明块） */
+  sessionId?: string | null;
+  status?: string | null;
+  policyVersion: string;
+  messages: QaMessageView[];
+}
+
 /* ---- M2 评审/发布（docs §9.1） ---- */
 
 export type ReleaseStatus =

@@ -1,7 +1,7 @@
 import type {
   ActivityEventView, CatalogEntry, DefinitionView, ImportResult, InstanceDetail,
-  InstanceListItem, ReleaseView, ReviewDetail, StepCheckOutcome, TaskInstanceView,
-  TrackActivityRequest,
+  InstanceListItem, QaSessionView, QaTurnView, ReleaseView, ReviewDetail, StepCheckOutcome,
+  TaskInstanceView, TrackActivityRequest,
 } from './types';
 
 interface Envelope<T> { data: T; requestId: string; timestamp: string }
@@ -92,6 +92,18 @@ export const api = {
   activityTimeline: (instanceId: string, afterCursor = 0, limit?: number) =>
     request<ActivityEventView[]>(
       `/api/task-instances/${instanceId}/activity?afterCursor=${afterCursor}${limit ? `&limit=${limit}` : ''}`),
+
+  /* ---- ADR-002 P2 答疑会话 ---- */
+
+  qaSession: (instanceId: string) =>
+    request<QaSessionView>(`/api/task-instances/${instanceId}/qa/session`),
+
+  askQa: (instanceId: string, message: string, stepKey?: string) =>
+    request<QaTurnView>(`/api/task-instances/${instanceId}/qa/turns`, {
+      method: 'POST',
+      // commandId 客户端生成：双击/断网重试幂等（runChecks 同款）
+      body: JSON.stringify({ commandId: crypto.randomUUID(), stepKey, message }),
+    }),
 
   /* ---- M2 评审/发布（docs §9.1） ---- */
 
