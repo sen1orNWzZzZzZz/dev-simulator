@@ -23,6 +23,13 @@ public class TokenAuthFilter extends OncePerRequestFilter {
 
     private final AuthService authService;
 
+    /**
+     * 答疑 SSE 事件路径（ADR-002 P3）：EventSource 不能设 Authorization header，
+     * 仅此路径放行 ?token= query 参数（沿用 WS 握手先例，README 已知限制）。
+     */
+    private static final java.util.regex.Pattern QA_SSE_PATH = java.util.regex.Pattern.compile(
+            "^/api/task-instances/[^/]+/qa/turns/[^/]+/events$");
+
     public TokenAuthFilter(AuthService authService) {
         this.authService = authService;
     }
@@ -31,6 +38,9 @@ public class TokenAuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String token = AuthController.extractToken(request.getHeader("Authorization"));
+        if (token == null && QA_SSE_PATH.matcher(request.getRequestURI()).matches()) {
+            token = request.getParameter("token");
+        }
         if (token != null) {
             authService.resolve(token).ifPresent(user -> {
                 var auth = new UsernamePasswordAuthenticationToken(user.getUsername(), null,

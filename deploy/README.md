@@ -20,7 +20,10 @@ PostgreSQL、沙箱 Docker 引擎、前端静态资源都在同一台 Linux 服�
                      │
    runtime (Java 21, devsim-runtime.jar)
         ├── JDBC → devsim-postgres :5432（容器，不对外暴露）
-        └── Docker Engine API → 本机 dockerd（每个实验实例 = 一组容器/网络/卷）
+        ├── Docker Engine API → 本机 dockerd（每个实验实例 = 一组容器/网络/卷）
+        └── HTTP/SSE → qa-agent :18091（受限容器，仅绑回环）   ← ADR-002 P3
+                     ▲
+                     └── POST /internal/qa-context/tools/*（scoped token 回调，只读）
 ```
 
 ## 2. 服务器要求
@@ -77,6 +80,29 @@ docker images | grep simulator/java-dev
 ```
 > 任务包 yaml 里 `environment.sandbox.image` 引用的镜像都必须预先 build/pull 到本机，
 > 否则实例会进入 BLOCKED。
+
+### 4.3.1 qa-agent sidecar（答疑 Agent，ADR-002 P3，可选）
+
+答疑功能默认用 runtime 内置 stub（`DEVSIM_QA_HARNESS=stub`，离线兜底/熔断回退）。
+启用 sidecar（隔离更强：答疑执行体跑在只读受限容器里）：
+
+```bash
+cd /opt/devsim
+docker compose -f docker-compose.yml up -d qa-agent
+curl -s http://127.0.0.1:18091/health   # {"ok": true, ...}
+```
+
+runtime 侧 `devsim.env` 追加：
+
+```bash
+DEVSIM_QA_HARNESS=http
+DEVSIM_QA_HARNESS_URL=http://127.0.0.1:18091
+# sidecar 容器回调 runtime 的地址（容器视角；compose 已配 host-gateway）
+DEVSIM_QA_GATEWAY_BASE_URL=http://host.docker.internal:18090
+```
+
+sidecar 会话数据在独立卷 `devsim-qa-sessions`（与实验实例卷/网络完全隔离）；
+`/internal/qa-context/**` 只接受 runtime 签发的 scoped token，nginx 层直接 404。
 
 ### 4.4 配置并启动 runtime
 
@@ -176,6 +202,18 @@ server {
         proxy_read_timeout 3600s;
     }
 
+    # 答疑 SSE（ADR-002 P3）：关代理缓冲，读超时覆盖单轮预算（10min）
+    location /api/task-instances/ {
+        proxy_pass http://127.0.0.1:18090;
+        proxy_set_header Host $host;
+        proxy_buffering off;
+        proxy_read_timeout 700s;
+    }
+
+    # 安全边界：Context Gateway 仅供 qa-agent 容器回调（scoped token），
+    # 绝不暴露到入口
+    location /internal/ { return 404; }
+
     # SPA 路由回退
     location / { try_files $uri /index.html; }
 }
@@ -216,7 +254,8 @@ server {
   总时长 ≤8h，到期自动回收。多副本部署时回收调度器需要选主（ShedLock，未实现）——
   **生产只跑 1 个 runtime 副本**。
 - **WebSocket token 在 URL query 中**（浏览器限制），务必启用 HTTPS，避免明文泄露；
-  后续版本会迁移到 subprotocol/cookie。
+  后续版本会迁移到 subprotocol/cookie。答疑 SSE 事件流（`/api/task-instances/*/qa/turns/*/events`）
+  因 EventSource 不能设 header，同样仅此单路径放行 `?token=`（ADR-002 P3，沿用 WS 先例）。
 - 会话为 12h 不透明 token，无 refresh；用户管理 UI/登录限流未实现（账号由播种
   环境变量管理）。
 - 任务包的 `network.outbound: restricted` 当前按开放处理（白名单与 sandbox-manager

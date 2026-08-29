@@ -141,8 +141,33 @@ export interface QaSessionView {
   sessionId?: string | null;
   status?: string | null;
   policyVersion: string;
+  /** P3：harness 不健康时 false——隐藏输入框，历史只读（RFC §17） */
+  available: boolean;
   messages: QaMessageView[];
 }
+
+/* ---- ADR-002 P3 流式答疑 ---- */
+
+/** POST turns 的 202 应答：挂 EventSource 到 streamUrl（contextInfo 在 started 事件里）。 */
+export interface QaTurnAccepted {
+  qaSessionId: string;
+  turnId: string;
+  streamUrl: string;
+}
+
+/** askQa 二态：202 受理（accepted）| 200 终态幂等重放（replayed）。 */
+export type QaAskOutcome =
+  | { kind: 'accepted'; accepted: QaTurnAccepted }
+  | { kind: 'replayed'; view: QaTurnView };
+
+/** SSE 事件联合（id 即序号，断线用 Last-Event-ID 续传）。 */
+export type QaStreamEvent =
+  | { type: 'started'; contextInfo: QaContextInfo }
+  | { type: 'token'; text: string }
+  | { type: 'tool-summary'; tool: string; decision: string; resourceScope: string; resultSize: number }
+  | { type: 'completed'; assistantMessage: string; finishReason: string; promptTokens: number; completionTokens: number }
+  | { type: 'failed'; errorCode: string; message: string }
+  | { type: 'cancelled' };
 
 /* ---- M2 评审/发布（docs §9.1） ---- */
 

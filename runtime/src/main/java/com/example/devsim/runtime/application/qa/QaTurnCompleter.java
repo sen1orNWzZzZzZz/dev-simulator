@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -50,11 +51,14 @@ public class QaTurnCompleter {
     /** 失败回写（best-effort 由调用方保证 catch）：harness/快照异常时把轮次置 FAILED。 */
     @Transactional
     public void failBestEffort(UUID turnId, String errorCode) {
-        QaTurnEntity turn = turns.findById(turnId).orElse(null);
-        if (turn == null || !QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
-            return;
-        }
-        turn.fail(errorCode);
-        turns.save(turn);
+        // 条件更新：与 cancel 并发时原子裁决，败者 0 行即 no-op（无乐观锁互踩）
+        turns.markTerminalIfRunning(turnId, QaTurnEntity.STATUS_FAILED, errorCode, Instant.now());
+    }
+
+    /** 取消回写（ADR-002 P3）：RUNNING→CANCELLED；已终态跳过并返回当前状态。 */
+    @Transactional
+    public QaTurnEntity cancel(UUID turnId) {
+        turns.markTerminalIfRunning(turnId, QaTurnEntity.STATUS_CANCELLED, null, Instant.now());
+        return turns.findById(turnId).orElseThrow();
     }
 }

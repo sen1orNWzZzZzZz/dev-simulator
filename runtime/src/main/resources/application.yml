@@ -33,6 +33,19 @@ devsim:
     max-active-instances-per-user: ${DEVSIM_MAX_ACTIVE_INSTANCES_PER_USER:3}
   checks:
     max-timeout: ${DEVSIM_CHECKS_MAX_TIMEOUT:120s}
+  # ADR-002 P3：答疑 Harness 接入。harness=stub（离线默认/熔断回退）| http（qa-agent sidecar）。
+  qa:
+    harness: ${DEVSIM_QA_HARNESS:stub}
+    harness-url: ${DEVSIM_QA_HARNESS_URL:http://localhost:18091}
+    # sidecar 回调 Context Gateway 的 Runtime 基址（容器视角；host-gateway 见 compose）
+    gateway-base-url: ${DEVSIM_QA_GATEWAY_BASE_URL:http://host.docker.internal:18090}
+    # 单轮预算：sidecar Guard 与 scoped token 有效期共用
+    turn-timeout: ${DEVSIM_QA_TURN_TIMEOUT:10m}
+    # 异步执行线程池（问答轮次；AbortPolicy 拒收 → 503 QA_BUSY）
+    executor:
+      core-size: ${DEVSIM_QA_EXECUTOR_CORE:2}
+      max-size: ${DEVSIM_QA_EXECUTOR_MAX:4}
+      queue-capacity: ${DEVSIM_QA_EXECUTOR_QUEUE:32}
   # 允许导入任务包的主机目录根（逗号分隔；空=不限制，仅开发用）
   task-package-roots: ${DEVSIM_TASK_PACKAGE_ROOTS:}
 

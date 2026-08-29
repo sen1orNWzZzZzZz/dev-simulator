@@ -2,6 +2,7 @@ package com.example.devsim.runtime.application.qa;
 
 import com.example.devsim.runtime.infrastructure.QaSessionEntity;
 import com.example.devsim.runtime.infrastructure.QaTurnEntity;
+import com.example.devsim.runtime.infrastructure.QaTurnRepository;
 import com.example.devsim.runtime.infrastructure.TaskInstanceEntity;
 import com.example.devsim.runtime.infrastructure.TaskInstanceRepository;
 import com.example.devsim.shared.error.ApiException;
@@ -9,21 +10,23 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
- * 答疑门面（ADR-002 P2，对齐 CheckEngine 门面模式）：TX-A（QaTurnCommand）
- * 提交 RUNNING 轮次 → 事务外构建快照 + 调 harness（D6/D7：DB 事务内不触碰
- * Agent/网络）→ TX-B（QaTurnCompleter）回写终态。
- *
- * 故障降级（D7）：harness/快照异常 → 轮次置 FAILED（best-effort）后抛
- * QA_UNAVAILABLE，答疑链路故障永不波及 check/terminal/状态机。
- * 本类有意不加 @Transactional——事务边界在 Command/Completer 内。
+ * 答疑门面（ADR-002 P3）：TX-A（QaTurnCommand，含 scoped token 签发）→
+ * 提交 qa-turn- 线程池异步执行（QaTurnRunner：快照 → harness → TX-B）→
+ * 立即 202。终态重放 200（原轮次）；同 commandId 命中 RUNNING 轮次 → 202
+ * 同 streamUrl 重挂；执行器拒收 → failBestEffort + 503 QA_BUSY。
+ * 本类有意不加 @Transactional——事务边界在 Command/Completer 内（D6/D7）。
  */
 @Service
 @Profile("!cli")
@@ -32,66 +35,144 @@ public class QaTurnService {
     private static final Logger log = LoggerFactory.getLogger(QaTurnService.class);
 
     private final TaskInstanceRepository instances;
+    private final QaTurnRepository turns;
     private final QaSessionService sessionService;
     private final QaTurnCommand turnCommand;
     private final QaTurnCompleter turnCompleter;
-    private final QaContextSnapshotBuilder snapshotBuilder;
+    private final QaTurnRunner runner;
+    private final QaTurnEventRegistry registry;
     private final QaAgentHarness harness;
+    private final ThreadPoolTaskExecutor executor;
 
-    public QaTurnService(TaskInstanceRepository instances, QaSessionService sessionService,
-                         QaTurnCommand turnCommand, QaTurnCompleter turnCompleter,
-                         QaContextSnapshotBuilder snapshotBuilder, QaAgentHarness harness) {
+    public QaTurnService(TaskInstanceRepository instances, QaTurnRepository turns,
+                         QaSessionService sessionService, QaTurnCommand turnCommand,
+                         QaTurnCompleter turnCompleter, QaTurnRunner runner,
+                         QaTurnEventRegistry registry, QaAgentHarness harness,
+                         ThreadPoolTaskExecutor qaTurnExecutor) {
         this.instances = instances;
+        this.turns = turns;
         this.sessionService = sessionService;
         this.turnCommand = turnCommand;
         this.turnCompleter = turnCompleter;
-        this.snapshotBuilder = snapshotBuilder;
+        this.runner = runner;
+        this.registry = registry;
         this.harness = harness;
+        this.executor = qaTurnExecutor;
     }
 
-    /** 提问（同步 200；P2 偏差见 ADR-002 P2 注记：202+stream 随 P3 回归）。 */
-    public QaTurnView ask(UUID instanceId, String userId, String commandId,
+    /** 提问：新建轮次 202；终态重放 200；RUNNING 重放 202 重挂。 */
+    public AskOutcome ask(UUID instanceId, String userId, String commandId,
                           String stepKey, String message) {
         QaTurnCommand.BeginOutcome begin = turnCommand.begin(instanceId, userId, commandId, stepKey, message);
+        QaTurnEntity turn = begin.turn();
         if (begin.replayed()) {
-            // 幂等重放：返回原轮次；contextInfo 无从重建（窗口已消费），前端按 null 处理
-            return toView(begin.turn(), true, null);
+            if (QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+                return AskOutcome.accepted(accepted(instanceId, begin.session(), turn));
+            }
+            return AskOutcome.replay(toView(turn));
         }
 
-        QaTurnEntity turn = begin.turn();
+        registry.createTurn(turn.getId());
         try {
-            TaskInstanceEntity instance = instances.findById(instanceId).orElseThrow();
-            QaContextSnapshotBuilder.BuiltSnapshot snapshot =
-                    snapshotBuilder.build(instance, begin.session(), stepKey);
-            long startedNanos = System.nanoTime();
-            QaAgentHarness.QaTurnResult result = harness.startTurn(
-                    new QaAgentHarness.QaTurnRequest(
-                            begin.session().getHarnessSessionId(), snapshot.json(), message));
-            long latencyMs = (System.nanoTime() - startedNanos) / 1_000_000;
-            QaTurnEntity completed = turnCompleter.complete(
-                    turn.getId(), snapshot, result, latencyMs, harness.provider(), harness.model());
-            return toView(completed, false, QaContextInfo.from(snapshot));
-        } catch (ApiException e) {
-            failQuietly(turn.getId(), "QA_SNAPSHOT_ERROR");
-            throw e;
+            executor.execute(() -> runner.run(turn.getId(), begin.session().getId(),
+                    instanceId, stepKey, message, begin.scopedToken()));
+        } catch (RejectedExecutionException e) {
+            // TX-A 已提交 RUNNING 行，必须落终态再放行 503
+            failQuietly(turn.getId(), "QA_BUSY");
+            throw new ApiException("QA_BUSY", HttpStatus.SERVICE_UNAVAILABLE,
+                    "答疑队列已满，请稍后再试", null);
+        }
+        return AskOutcome.accepted(accepted(instanceId, begin.session(), turn));
+    }
+
+    /** 挂接 SSE（owner 校验 + 轮次归属校验 + Last-Event-ID 重放）。 */
+    public SseEmitter attachEvents(UUID instanceId, UUID turnId, String userId, long lastEventId) {
+        loadOwned(instanceId, userId);
+        QaTurnEntity turn = turns.findById(turnId)
+                .filter(t -> sessionService.sessionFor(loadOwned(instanceId, userId))
+                        .map(s -> s.getId().equals(t.getQaSessionId())).orElse(false))
+                .orElseThrow(() -> ApiException.notFound("QA_TURN_NOT_FOUND", "Turn not found: " + turnId));
+        QaTurnEventRegistry.TurnBuffer buffer = registry.buffer(turnId);
+        if (buffer != null) {
+            return registry.attach(turnId, lastEventId);
+        }
+        // 缓冲已驱逐（终态超龄）或运行时重启：终态轮次从 DB 一次性回放；
+        // RUNNING 但无缓冲 = 执行线程已随重启消失 → 落 QA_TURN_LOST 并一次性 failed
+        SseEmitter emitter = new SseEmitter(QaTurnEventRegistry.EMITTER_TIMEOUT_MS);
+        try {
+            if (QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+                turnCompleter.failBestEffort(turnId, "QA_TURN_LOST");
+                emitOnce(emitter, 1, "failed",
+                        Map.of("errorCode", "QA_TURN_LOST", "message", "轮次执行已中断，请重新提问"));
+            } else if (QaTurnEntity.STATUS_COMPLETED.equals(turn.getStatus())) {
+                emitOnce(emitter, 1, "completed", Map.of(
+                        "assistantMessage", turn.getAssistantMessage() == null ? "" : turn.getAssistantMessage(),
+                        "finishReason", turn.getFinishReason() == null ? "" : turn.getFinishReason(),
+                        "promptTokens", turn.getPromptTokens() == null ? 0 : turn.getPromptTokens(),
+                        "completionTokens", turn.getCompletionTokens() == null ? 0 : turn.getCompletionTokens()));
+            } else if (QaTurnEntity.STATUS_CANCELLED.equals(turn.getStatus())) {
+                emitOnce(emitter, 1, "cancelled", Map.of());
+            } else {
+                emitOnce(emitter, 1, "failed", Map.of(
+                        "errorCode", turn.getErrorCode() == null ? "QA_HARNESS_ERROR" : turn.getErrorCode(),
+                        "message", "答疑暂时不可用，请稍后再试"));
+            }
+        } finally {
+            emitter.complete();
+        }
+        return emitter;
+    }
+
+    /** 取消（同步 200 返回结果状态；sidecar 取消 best-effort 透传）。 */
+    public Map<String, Object> cancelTurn(UUID instanceId, UUID turnId, String userId) {
+        loadOwned(instanceId, userId);
+        QaTurnEntity turn = turns.findById(turnId)
+                .filter(t -> sessionService.sessionFor(instances.findById(instanceId).orElseThrow())
+                        .map(s -> s.getId().equals(t.getQaSessionId())).orElse(false))
+                .orElseThrow(() -> ApiException.notFound("QA_TURN_NOT_FOUND", "Turn not found: " + turnId));
+        if (QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+            try {
+                harness.cancelTurn(turnId);
+            } catch (RuntimeException e) {
+                log.warn("harness cancelTurn failed for {}: {}", turnId, e.getMessage());
+            }
+            registry.append(turnId, "cancelled", Map.of());
+            turn = turnCompleter.cancel(turnId);
+        }
+        return Map.of("turnId", turnId.toString(), "status", turn.getStatus());
+    }
+
+    /** 会话视图（P2 仅属主；P3 起带 available——harness 不健康时前端隐藏输入，§17）。 */
+    public QaSessionView sessionView(UUID instanceId, String userId) {
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        boolean available = harnessAvailable();
+        return sessionService.sessionFor(instance)
+                .map(session -> new QaSessionView(session.getId(), session.getStatus(),
+                        session.getAgentPolicyVersion(), available,
+                        toMessages(sessionService.listTurns(session))))
+                .orElseGet(() -> new QaSessionView(null, null, QaPolicy.VERSION, available, List.of()));
+    }
+
+    private boolean harnessAvailable() {
+        try {
+            return harness.health().ok();
         } catch (RuntimeException e) {
-            log.warn("QA harness failed for turn {}: {}", turn.getId(), e.getMessage());
-            failQuietly(turn.getId(), "QA_HARNESS_ERROR");
-            throw new ApiException("QA_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                    "答疑暂时不可用，请稍后再试", null);
+            return false;
         }
     }
 
-    /** 会话视图（P2 仅属主；未提问过返回 sessionId=null 的空会话，200 而非 404）。 */
-    public QaSessionView sessionView(UUID instanceId, String userId) {
+    private QaTurnAccepted accepted(UUID instanceId, QaSessionEntity session, QaTurnEntity turn) {
+        return new QaTurnAccepted(session.getId(), turn.getId(),
+                "/api/task-instances/" + instanceId + "/qa/turns/" + turn.getId() + "/events");
+    }
+
+    private TaskInstanceEntity loadOwned(UUID instanceId, String userId) {
         TaskInstanceEntity instance = instances.findById(instanceId)
                 .orElseThrow(() -> ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId));
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
-        return sessionService.sessionFor(instance)
-                .map(session -> toSessionView(session, sessionService.listTurns(session)))
-                .orElseGet(() -> new QaSessionView(null, null, QaPolicy.VERSION, List.of()));
+        return instance;
     }
 
     private void failQuietly(UUID turnId, String errorCode) {
@@ -102,13 +183,20 @@ public class QaTurnService {
         }
     }
 
-    private static QaTurnView toView(QaTurnEntity turn, boolean replayed, QaContextInfo contextInfo) {
-        return new QaTurnView(turn.getId(), turn.getQaSessionId(), turn.getStatus(),
-                turn.getAssistantMessage(), turn.getFinishReason(), replayed,
-                contextInfo, turn.getCreatedAt());
+    private static void emitOnce(SseEmitter emitter, long seq, String type, Map<String, Object> payload) {
+        try {
+            emitter.send(SseEmitter.event().id(String.valueOf(seq)).name(type).data(payload));
+        } catch (Exception e) {
+            // 连接已死：一次性回放没有重试价值
+        }
     }
 
-    private static QaSessionView toSessionView(QaSessionEntity session, List<QaTurnEntity> turns) {
+    private static QaTurnView toView(QaTurnEntity turn) {
+        return new QaTurnView(turn.getId(), turn.getQaSessionId(), turn.getStatus(),
+                turn.getAssistantMessage(), turn.getFinishReason(), true, null, turn.getCreatedAt());
+    }
+
+    private static List<QaMessageView> toMessages(List<QaTurnEntity> turns) {
         List<QaMessageView> messages = new ArrayList<>();
         for (QaTurnEntity turn : turns) {
             messages.add(new QaMessageView("user", turn.getUserMessage(), turn.getCreatedAt()));
@@ -117,17 +205,12 @@ public class QaTurnService {
                         turn.getCompletedAt() == null ? turn.getCreatedAt() : turn.getCompletedAt()));
             }
         }
-        return new QaSessionView(session.getId(), session.getStatus(),
-                session.getAgentPolicyVersion(), messages);
+        return messages;
     }
 
-    /** 可解释性标签数据（RFC §15："已参考最近 N 条操作、最近一次检查：xxx"）。 */
+    /** 可解释性标签数据（RFC §15）；P3 起经 started 事件 contextInfo 下发。 */
     public record QaContextInfo(int activityCount, String latestCheckSummary,
                                 long fromCursor, long toCursor, boolean truncated) {
-        static QaContextInfo from(QaContextSnapshotBuilder.BuiltSnapshot snapshot) {
-            return new QaContextInfo(snapshot.activityCount(), snapshot.latestCheckSummary(),
-                    snapshot.fromCursor(), snapshot.toCursor(), snapshot.truncated());
-        }
     }
 
     public record QaTurnView(UUID turnId, UUID qaSessionId, String status, String assistantMessage,
@@ -135,10 +218,29 @@ public class QaTurnService {
                              Instant createdAt) {
     }
 
+    /** 202 应答体：streamUrl 供 EventSource 挂接（contextInfo 在 started 事件里）。 */
+    public record QaTurnAccepted(UUID qaSessionId, UUID turnId, String streamUrl) {
+    }
+
     public record QaMessageView(String role, String content, Instant at) {
     }
 
     public record QaSessionView(UUID sessionId, String status, String policyVersion,
-                                List<QaMessageView> messages) {
+                                boolean available, List<QaMessageView> messages) {
+    }
+
+    /** ask 结果二态：replay=200 终态重放；accepted=202 异步执行/重挂。 */
+    public record AskOutcome(QaTurnView replayedView, QaTurnAccepted accepted) {
+        static AskOutcome replay(QaTurnView view) {
+            return new AskOutcome(view, null);
+        }
+
+        static AskOutcome accepted(QaTurnAccepted body) {
+            return new AskOutcome(null, body);
+        }
+
+        public boolean isReplay() {
+            return replayedView != null;
+        }
     }
 }

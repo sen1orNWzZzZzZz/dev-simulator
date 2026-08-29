@@ -77,9 +77,19 @@ class QaSessionIsolationTest {
         }
 
         @Override
-        public QaTurnResult startTurn(QaTurnRequest request) {
+        public QaTurnHandle startTurn(QaTurnRequest request, QaEventSink sink) {
             requests.add(request);
-            return delegate.startTurn(request);
+            return delegate.startTurn(request, sink);
+        }
+
+        @Override
+        public void cancelTurn(UUID turnId) {
+            delegate.cancelTurn(turnId);
+        }
+
+        @Override
+        public void closeSession(UUID harnessSessionId) {
+            delegate.closeSession(harnessSessionId);
         }
 
         @Override
@@ -105,6 +115,7 @@ class QaSessionIsolationTest {
     private QaTurnService service;
     private RecordingHarness harness;
     private Map<String, QaSessionEntity> sessionStore;
+    private Map<UUID, QaTurnEntity> turnsById;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -171,7 +182,7 @@ class QaSessionIsolationTest {
         // ---- qa_session / qa_turn 内存存储 ----
         sessionStore = new HashMap<>();
         Map<UUID, QaSessionEntity> sessionsById = new HashMap<>();
-        Map<UUID, QaTurnEntity> turnsById = new HashMap<>();
+        turnsById = new HashMap<>();
         when(sessions.findByUserIdAndTaskInstanceIdAndAgentPolicyVersion(any(), any(), any()))
                 .thenAnswer(inv -> Optional.ofNullable(sessionStore.get(
                         key(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)))));
@@ -208,21 +219,34 @@ class QaSessionIsolationTest {
         when(turns.findById(any())).thenAnswer(inv -> Optional.ofNullable(turnsById.get(inv.getArgument(0))));
 
         harness = new RecordingHarness(mapper);
-        QaContextSnapshotBuilder builder = new QaContextSnapshotBuilder(steps, checkExecutions,
-                activityEvents, releases, new TaskCatalogService(releases, loader), mapper);
+        QaContextSnapshotBuilder builder = new QaContextSnapshotBuilder(
+                new QaContextReadService(steps, checkExecutions, activityEvents, mapper),
+                releases, new TaskCatalogService(releases, loader), mapper);
         QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
-        service = new QaTurnService(instances, sessionService,
-                new QaTurnCommand(instances, steps, turns, sessionService),
-                new QaTurnCompleter(turns, sessions), builder, harness);
+        QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
+        QaTurnEventRegistry registry = new QaTurnEventRegistry(mapper);
+        service = new QaTurnService(instances, turns, sessionService,
+                new QaTurnCommand(instances, steps, turns, sessionService,
+                        new QaScopedTokenService(turns, sessions, java.time.Duration.ofMinutes(10))),
+                turnCompleter,
+                new QaTurnRunner(instances, sessions, builder, harness, registry, turnCompleter),
+                registry, harness,
+                // same-thread executor：runner 同步跑完，保持隔离断言时序
+                new org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor() {
+                    @Override
+                    public void execute(Runnable task) {
+                        task.run();
+                    }
+                });
     }
 
     @Test
     void twoInstancesAreFullyIsolated() throws Exception {
-        var viewA = service.ask(instanceA, USER, "cmd-a1", "a-step", "A 卡住了");
-        var viewB = service.ask(instanceB, USER, "cmd-b1", null, "B 怎么做");
+        var outcomeA = service.ask(instanceA, USER, "cmd-a1", "a-step", "A 卡住了");
+        var outcomeB = service.ask(instanceB, USER, "cmd-b1", null, "B 怎么做");
 
         // session 与 harnessSessionId 互异
-        assertThat(viewA.qaSessionId()).isNotEqualTo(viewB.qaSessionId());
+        assertThat(outcomeA.accepted().qaSessionId()).isNotEqualTo(outcomeB.accepted().qaSessionId());
         assertThat(sessionStore).hasSize(2);
         List<QaSessionEntity> all = new ArrayList<>(sessionStore.values());
         assertThat(all.get(0).getHarnessSessionId()).isNotEqualTo(all.get(1).getHarnessSessionId());
@@ -244,9 +268,11 @@ class QaSessionIsolationTest {
         assertThat(snapshotB).contains("ls").doesNotContain("apt install redis")
                 .doesNotContain("A 的 bash 未找到");
 
-        // 回答内容同样隔离
-        assertThat(viewA.assistantMessage()).contains("步骤A").doesNotContain("步骤B");
-        assertThat(viewB.assistantMessage()).contains("步骤B").doesNotContain("步骤A");
+        // 回答内容同样隔离（same-thread executor：ask 返回时轮次已终态）
+        String answerA = turnsById.get(outcomeA.accepted().turnId()).getAssistantMessage();
+        String answerB = turnsById.get(outcomeB.accepted().turnId()).getAssistantMessage();
+        assertThat(answerA).contains("步骤A").doesNotContain("步骤B");
+        assertThat(answerB).contains("步骤B").doesNotContain("步骤A");
 
         // 消费游标各自独立：A 第二轮 fromCursor=12（A 已消费），B 第二轮 fromCursor=5
         service.ask(instanceA, USER, "cmd-a2", null, "A 继续");

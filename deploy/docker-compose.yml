@@ -17,5 +17,33 @@ services:
       timeout: 3s
       retries: 12
 
+  # ADR-002 P3：答疑 Agent 专用执行体（受限容器）。隔离姿态：
+  # 只读根fs + cap_drop ALL + no-new-privileges + 资源上限；端口只绑回环；
+  # 不加入任何任务实例网络（compose 默认网络与 per-instance 网络天然隔离）；
+  # 会话数据落独立命名卷（D9）；回调宿主 Runtime 走 host.docker.internal。
+  qa-agent:
+    build: ./images/qa-agent
+    image: devsim-qa-agent:local
+    container_name: devsim-qa-agent
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    ports:
+      - "127.0.0.1:18091:8091"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - devsim-qa-sessions:/var/lib/qa-agent
+    environment:
+      QA_AGENT_TOKEN_DELAY_MS: ${QA_AGENT_TOKEN_DELAY_MS:-0}
+    restart: unless-stopped
+
 volumes:
   devsim-pgdata:
+  devsim-qa-sessions:

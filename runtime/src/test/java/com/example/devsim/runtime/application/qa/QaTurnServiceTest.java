@@ -11,8 +11,10 @@ import com.example.devsim.runtime.infrastructure.TaskInstanceRepository;
 import com.example.devsim.shared.error.ApiException;
 import com.example.devsim.task.infrastructure.TaskReleaseEntity;
 import com.example.devsim.task.infrastructure.TaskReleaseRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
@@ -21,6 +23,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,7 +34,13 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** QaTurnService 门面 + TX-A/TX-B：幂等重放、活跃冲突 409、孤儿清理、harness 故障降级、越权 404。 */
+/**
+ * QaTurnService 异步门面 + TX-A/TX-B（ADR-002 P3）：202 受理、终态事件驱动
+ * TX-B、幂等重放（终态 200 / RUNNING 202 重挂）、活跃冲突 409、孤儿清理、
+ * harness 故障 → 失败事件 + FAILED（不再抛 503）、执行器拒收 → QA_BUSY、
+ * 取消、缓冲丢失 → QA_TURN_LOST、越权 404。
+ * same-thread executor 注入保持时序断言（runner 在 ask 返回前同步跑完）。
+ */
 class QaTurnServiceTest {
 
     private static final String USER = "student-1";
@@ -42,12 +51,23 @@ class QaTurnServiceTest {
     private QaTurnRepository turns;
     private TaskReleaseRepository releases;
     private QaAgentHarness harness;
+    private QaTurnEventRegistry registry;
     private QaTurnService service;
 
     private UUID instanceId;
     private TaskInstanceEntity instance;
     private QaSessionEntity session;
     private final Map<UUID, QaTurnEntity> turnStore = new HashMap<>();
+
+    /** 同步执行器：runner 在调用线程内跑完，断言时序与 P2 同步版一致。 */
+    private static ThreadPoolTaskExecutor sameThreadExecutor() {
+        return new ThreadPoolTaskExecutor() {
+            @Override
+            public void execute(Runnable task) {
+                task.run();
+            }
+        };
+    }
 
     @BeforeEach
     void setUp() {
@@ -80,6 +100,19 @@ class QaTurnServiceTest {
         });
         when(turns.findById(any())).thenAnswer(inv -> Optional.ofNullable(turnStore.get(inv.getArgument(0))));
         when(turns.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        // 终态 CAS 的内存仿真：仅 RUNNING 可迁移，返回受影响行数
+        when(turns.markTerminalIfRunning(any(), any(), any(), any())).thenAnswer(inv -> {
+            QaTurnEntity turn = turnStore.get(inv.getArgument(0));
+            if (turn == null || !QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+                return 0;
+            }
+            if (QaTurnEntity.STATUS_CANCELLED.equals(inv.getArgument(1))) {
+                turn.cancel();
+            } else {
+                turn.fail(inv.getArgument(2));
+            }
+            return 1;
+        });
 
         QaContextSnapshotBuilder snapshotBuilder = mock(QaContextSnapshotBuilder.class);
         when(snapshotBuilder.build(any(), any(), any())).thenReturn(
@@ -87,46 +120,86 @@ class QaTurnServiceTest {
                         "step-one", "最近检查摘要"));
         when(harness.provider()).thenReturn("stub");
         when(harness.model()).thenReturn("stub-v1");
-        when(harness.startTurn(any())).thenReturn(
-                new QaAgentHarness.QaTurnResult("这是回答", StubQaAgentHarness.FINISH_STUB, 0, 0));
+        when(harness.health()).thenReturn(new QaAgentHarness.HarnessHealth(true, "ok"));
+        when(harness.startTurn(any(), any())).thenAnswer(inv -> {
+            QaEventSink sink = inv.getArgument(1);
+            sink.onStarted();
+            sink.onToken("这是回答");
+            sink.onCompleted(new QaAgentHarness.QaTurnResult(
+                    "这是回答", StubQaAgentHarness.FINISH_STUB, 0, 0));
+            return new QaAgentHarness.QaTurnHandle(inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId());
+        });
 
         QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
-        QaTurnCommand turnCommand = new QaTurnCommand(instances, steps, turns, sessionService);
+        QaTurnCommand turnCommand = new QaTurnCommand(instances, steps, turns, sessionService,
+                new QaScopedTokenService(turns, sessions, Duration.ofMinutes(10)));
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
-        service = new QaTurnService(instances, sessionService, turnCommand, turnCompleter,
-                snapshotBuilder, harness);
+        registry = new QaTurnEventRegistry(new ObjectMapper());
+        QaTurnRunner runner = new QaTurnRunner(instances, sessions, snapshotBuilder, harness,
+                registry, turnCompleter);
+        service = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
+                runner, registry, harness, sameThreadExecutor());
     }
 
     @Test
-    void happyPathCompletesTurnAndAdvancesSessionCursor() {
-        var view = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
+    void happyPathAccepted202ThenCompletesViaTerminalEvent() {
+        var outcome = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
 
-        assertThat(view.status()).isEqualTo(QaTurnEntity.STATUS_COMPLETED);
-        assertThat(view.assistantMessage()).isEqualTo("这是回答");
-        assertThat(view.finishReason()).isEqualTo(StubQaAgentHarness.FINISH_STUB);
-        assertThat(view.replayed()).isFalse();
-        assertThat(view.contextInfo().activityCount()).isEqualTo(3);
-        assertThat(view.contextInfo().latestCheckSummary()).isEqualTo("最近检查摘要");
-        // TX-B 回写会话消费进度
+        // 202 受理形态
+        assertThat(outcome.isReplay()).isFalse();
+        assertThat(outcome.accepted().qaSessionId()).isEqualTo(session.getId());
+        assertThat(outcome.accepted().streamUrl())
+                .isEqualTo("/api/task-instances/" + instanceId + "/qa/turns/"
+                        + outcome.accepted().turnId() + "/events");
+        // scoped token 已签发（TX-A 内）
+        QaTurnEntity turn = turnStore.get(outcome.accepted().turnId());
+        assertThat(turn.getScopedTokenHash()).isNotNull().hasSize(64);
+        // 终态事件 → TX-B 落 COMPLETED
+        assertThat(turn.getStatus()).isEqualTo(QaTurnEntity.STATUS_COMPLETED);
+        assertThat(turn.getAssistantMessage()).isEqualTo("这是回答");
+        assertThat(turn.getFinishReason()).isEqualTo(StubQaAgentHarness.FINISH_STUB);
+        assertThat(turn.getModelProvider()).isEqualTo("stub");
+        // 会话消费游标推进
         assertThat(session.getLastActivityCursor()).isEqualTo(7);
         assertThat(session.getLastTurnAt()).isNotNull();
+        // 事件缓冲：started（含 contextInfo）→ token → completed
+        var events = registry.buffer(turn.getId()).events();
+        assertThat(events).extracting(QaTurnEventRegistry.TurnEvent::type)
+                .containsExactly("started", "token", "completed");
+        assertThat(events.get(0).payloadJson()).contains("最近检查摘要").contains("\"activityCount\":3");
     }
 
     @Test
-    void sameCommandIdReplaysWithoutNewTurn() {
+    void terminalSameCommandIdReplays200WithoutNewTurn() {
         QaTurnEntity done = new QaTurnEntity(
                 UUID.randomUUID(), session.getId(), "cmd-1", "step-one", "原问题", QaPolicy.VERSION);
         done.complete("原回答", "h", 0L, 7L, "diagnostic", "stub", "stub-v1",
                 StubQaAgentHarness.FINISH_STUB, 0, 0, 5);
         when(turns.findByQaSessionIdAndCommandId(session.getId(), "cmd-1")).thenReturn(Optional.of(done));
 
-        var view = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
+        var outcome = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
 
-        assertThat(view.replayed()).isTrue();
-        assertThat(view.turnId()).isEqualTo(done.getId());
-        assertThat(view.assistantMessage()).isEqualTo("原回答");
-        assertThat(view.contextInfo()).isNull(); // 重放无上下文摘要，前端按 null 处理
-        verify(harness, never()).startTurn(any());
+        assertThat(outcome.isReplay()).isTrue();
+        assertThat(outcome.replayedView().turnId()).isEqualTo(done.getId());
+        assertThat(outcome.replayedView().assistantMessage()).isEqualTo("原回答");
+        assertThat(outcome.replayedView().contextInfo()).isNull(); // 重放无上下文摘要
+        verify(harness, never()).startTurn(any(), any());
+        verify(turns, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void runningSameCommandIdReattaches202WithSameStreamUrl() {
+        QaTurnEntity running = new QaTurnEntity(
+                UUID.randomUUID(), session.getId(), "cmd-1", "step-one", "进行中问题", QaPolicy.VERSION);
+        when(turns.findByQaSessionIdAndCommandId(session.getId(), "cmd-1")).thenReturn(Optional.of(running));
+
+        var outcome = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
+
+        assertThat(outcome.isReplay()).isFalse();
+        assertThat(outcome.accepted().turnId()).isEqualTo(running.getId());
+        assertThat(outcome.accepted().streamUrl()).contains(running.getId().toString());
+        // 不产生新轮次、不重复调 harness
+        verify(harness, never()).startTurn(any(), any());
         verify(turns, never()).saveAndFlush(any());
     }
 
@@ -151,27 +224,101 @@ class QaTurnServiceTest {
         when(turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING))
                 .thenReturn(Optional.of(orphan));
 
-        var view = service.ask(instanceId, USER, "cmd-3", null, "继续");
+        var outcome = service.ask(instanceId, USER, "cmd-3", null, "继续");
 
-        assertThat(view.status()).isEqualTo(QaTurnEntity.STATUS_COMPLETED);
+        assertThat(outcome.isReplay()).isFalse();
+        assertThat(turnStore.get(outcome.accepted().turnId()).getStatus())
+                .isEqualTo(QaTurnEntity.STATUS_COMPLETED);
         assertThat(orphan.getStatus()).isEqualTo(QaTurnEntity.STATUS_FAILED);
         assertThat(orphan.getErrorCode()).isEqualTo("QA_TURN_ORPHANED");
     }
 
     @Test
-    void harnessFailureMarksTurnFailedAndThrowsUnavailable() {
-        when(harness.startTurn(any())).thenThrow(new RuntimeException("boom"));
+    void harnessFailureBecomesFailedEventAndFailedTurn() {
+        // doThrow：when(...) 会先真实触发 setUp 的 thenAnswer（参数为 null 导致 NPE）
+        org.mockito.Mockito.doThrow(new RuntimeException("boom"))
+                .when(harness).startTurn(any(), any());
 
-        assertThatThrownBy(() -> service.ask(instanceId, USER, "cmd-4", null, "会失败"))
+        // P3 异步语义：ask 正常 202，失败体现在事件流 + TX-B FAILED（不再同步抛 QA_UNAVAILABLE）
+        var outcome = service.ask(instanceId, USER, "cmd-4", null, "会失败");
+
+        assertThat(outcome.isReplay()).isFalse();
+        QaTurnEntity turn = turnStore.get(outcome.accepted().turnId());
+        assertThat(turn.getStatus()).isEqualTo(QaTurnEntity.STATUS_FAILED);
+        assertThat(turn.getErrorCode()).isEqualTo("QA_HARNESS_ERROR");
+        var events = registry.buffer(turn.getId()).events();
+        assertThat(events).extracting(QaTurnEventRegistry.TurnEvent::type)
+                .containsExactly("started", "failed");
+        // 会话游标不因失败轮次推进
+        assertThat(session.getLastActivityCursor()).isNull();
+    }
+
+    @Test
+    void executorRejectionFailsTurnAndThrowsBusy() {
+        ThreadPoolTaskExecutor rejecting = new ThreadPoolTaskExecutor() {
+            @Override
+            public void execute(Runnable task) {
+                throw new RejectedExecutionException("queue full");
+            }
+        };
+        QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
+        QaTurnCommand turnCommand = new QaTurnCommand(instances, steps, turns, sessionService,
+                new QaScopedTokenService(turns, sessions, Duration.ofMinutes(10)));
+        QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
+        QaContextSnapshotBuilder snapshotBuilder = mock(QaContextSnapshotBuilder.class);
+        QaTurnService busy = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
+                new QaTurnRunner(instances, sessions, snapshotBuilder, harness, registry, turnCompleter),
+                registry, harness, rejecting);
+
+        assertThatThrownBy(() -> busy.ask(instanceId, USER, "cmd-busy", null, "挤不进去"))
                 .isInstanceOf(ApiException.class)
-                .extracting(e -> ((ApiException) e).code()).isEqualTo("QA_UNAVAILABLE");
+                .extracting(e -> ((ApiException) e).code()).isEqualTo("QA_BUSY");
 
+        // TX-A 已提交的 RUNNING 行必须落终态
         assertThat(turnStore.values()).hasSize(1);
         QaTurnEntity turn = turnStore.values().iterator().next();
         assertThat(turn.getStatus()).isEqualTo(QaTurnEntity.STATUS_FAILED);
-        assertThat(turn.getErrorCode()).isEqualTo("QA_HARNESS_ERROR");
-        // 会话游标不因失败轮次推进
-        assertThat(session.getLastActivityCursor()).isNull();
+        assertThat(turn.getErrorCode()).isEqualTo("QA_BUSY");
+    }
+
+    @Test
+    void cancelRunningTurnMarksCancelledAndNotifiesHarness() {
+        QaTurnEntity running = new QaTurnEntity(
+                UUID.randomUUID(), session.getId(), "cmd-c", null, "会被取消", QaPolicy.VERSION);
+        turnStore.put(running.getId(), running);
+
+        var result = service.cancelTurn(instanceId, running.getId(), USER);
+
+        assertThat(result.get("status")).isEqualTo(QaTurnEntity.STATUS_CANCELLED);
+        assertThat(running.getStatus()).isEqualTo(QaTurnEntity.STATUS_CANCELLED);
+        verify(harness).cancelTurn(running.getId());
+    }
+
+    @Test
+    void cancelTerminalTurnReturnsCurrentStatusWithoutHarnessCall() {
+        QaTurnEntity done = new QaTurnEntity(
+                UUID.randomUUID(), session.getId(), "cmd-d", null, "已完成", QaPolicy.VERSION);
+        done.complete("答", "h", 0L, 1L, "diagnostic", "stub", "stub-v1",
+                StubQaAgentHarness.FINISH_STUB, 0, 0, 5);
+        turnStore.put(done.getId(), done);
+
+        var result = service.cancelTurn(instanceId, done.getId(), USER);
+
+        assertThat(result.get("status")).isEqualTo(QaTurnEntity.STATUS_COMPLETED);
+        verify(harness, never()).cancelTurn(any());
+    }
+
+    @Test
+    void attachToRunningTurnWithoutBufferMarksTurnLost() {
+        // 运行时重启后：RUNNING 行在，事件缓冲已消失 → QA_TURN_LOST
+        QaTurnEntity running = new QaTurnEntity(
+                UUID.randomUUID(), session.getId(), "cmd-lost", null, "丢失的轮次", QaPolicy.VERSION);
+        turnStore.put(running.getId(), running);
+
+        service.attachEvents(instanceId, running.getId(), USER, 0);
+
+        assertThat(running.getStatus()).isEqualTo(QaTurnEntity.STATUS_FAILED);
+        assertThat(running.getErrorCode()).isEqualTo("QA_TURN_LOST");
     }
 
     @Test
@@ -182,6 +329,15 @@ class QaTurnServiceTest {
         assertThatThrownBy(() -> service.sessionView(instanceId, "someone-else"))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).code()).isEqualTo("TASK_STATE_NOT_FOUND");
+    }
+
+    @Test
+    void sessionViewCarriesAvailableFlagFromHarnessHealth() {
+        var view = service.sessionView(instanceId, USER);
+        assertThat(view.available()).isTrue();
+
+        when(harness.health()).thenReturn(new QaAgentHarness.HarnessHealth(false, "down"));
+        assertThat(service.sessionView(instanceId, USER).available()).isFalse();
     }
 
     @Test
@@ -196,9 +352,9 @@ class QaTurnServiceTest {
         when(sessions.insertIgnore(any(), eq(USER), eq(instanceId), any(), eq("digest-1"), any(),
                 eq(QaPolicy.VERSION))).thenReturn(1);
 
-        var view = service.ask(instanceId, USER, "cmd-6", null, "首问");
+        var outcome = service.ask(instanceId, USER, "cmd-6", null, "首问");
 
-        assertThat(view.status()).isEqualTo(QaTurnEntity.STATUS_COMPLETED);
+        assertThat(outcome.isReplay()).isFalse();
         verify(sessions).insertIgnore(any(), eq(USER), eq(instanceId), eq(instance.getReleaseId()),
                 eq("digest-1"), any(), eq(QaPolicy.VERSION));
     }

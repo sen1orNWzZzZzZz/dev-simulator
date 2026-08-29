@@ -39,13 +39,16 @@ public class QaTurnCommand {
     private final StepInstanceRepository steps;
     private final QaTurnRepository turns;
     private final QaSessionService sessionService;
+    private final QaScopedTokenService scopedTokens;
 
     public QaTurnCommand(TaskInstanceRepository instances, StepInstanceRepository steps,
-                         QaTurnRepository turns, QaSessionService sessionService) {
+                         QaTurnRepository turns, QaSessionService sessionService,
+                         QaScopedTokenService scopedTokens) {
         this.instances = instances;
         this.steps = steps;
         this.turns = turns;
         this.sessionService = sessionService;
+        this.scopedTokens = scopedTokens;
     }
 
     /**
@@ -66,11 +69,8 @@ public class QaTurnCommand {
 
         var replay = turns.findByQaSessionIdAndCommandId(session.getId(), commandId);
         if (replay.isPresent()) {
-            QaTurnEntity existing = replay.get();
-            if (QaTurnEntity.STATUS_RUNNING.equals(existing.getStatus())) {
-                throw inProgress(session);
-            }
-            return new BeginOutcome(session, existing, true);
+            // 终态 → 门面 200 幂等重放；仍 RUNNING → 门面 202 让客户端重挂 SSE（非冲突）
+            return new BeginOutcome(session, replay.get(), null, true);
         }
 
         turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING)
@@ -79,19 +79,24 @@ public class QaTurnCommand {
                         active.fail("QA_TURN_ORPHANED");
                         turns.save(active);
                     } else {
-                        throw inProgress(session);
+                        throw inProgress(session, active);
                     }
                 });
 
         QaTurnEntity turn = new QaTurnEntity(
                 UUID.randomUUID(), session.getId(), commandId, stepKey, message, QaPolicy.VERSION);
+        // scoped token 与轮次同事务生效（P3：sidecar 回调网关的唯一凭据）
+        String scopedToken = scopedTokens.issue(turn);
         try {
             // saveAndFlush：让 uk_qa_turn_active / uk_qa_turn_command 冲突在本事务内暴露
             turns.saveAndFlush(turn);
         } catch (DataIntegrityViolationException e) {
-            throw inProgress(session);
+            // 唯一约束冲突无法区分是哪条索引；重查 RUNNING 拿到 turnId 供前端重挂
+            throw inProgress(session,
+                    turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING)
+                            .orElse(null));
         }
-        return new BeginOutcome(session, turn, false);
+        return new BeginOutcome(session, turn, scopedToken, false);
     }
 
     private TaskInstanceEntity loadOwned(UUID instanceId, String userId) {
@@ -103,12 +108,21 @@ public class QaTurnCommand {
         return instance;
     }
 
-    private static ApiException inProgress(QaSessionEntity session) {
+    /** 409 详情带进行中 turnId：前端可直接重挂该轮次的 SSE 流（P3）。 */
+    private static ApiException inProgress(QaSessionEntity session, QaTurnEntity active) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("qaSessionId", session.getId().toString());
+        if (active != null) {
+            details.put("turnId", active.getId().toString());
+        }
         return ApiException.conflict("QA_TURN_IN_PROGRESS",
-                "A QA turn is already running for this session",
-                Map.of("qaSessionId", session.getId().toString()));
+                "A QA turn is already running for this session", details);
     }
 
-    public record BeginOutcome(QaSessionEntity session, QaTurnEntity turn, boolean replayed) {
+    /**
+     * @param scopedToken 新建轮次的明文 scoped token（仅此一次出 Runtime，落库只有 hash）
+     */
+    public record BeginOutcome(QaSessionEntity session, QaTurnEntity turn,
+                               String scopedToken, boolean replayed) {
     }
 }

@@ -1,6 +1,6 @@
 import type {
   ActivityEventView, CatalogEntry, DefinitionView, ImportResult, InstanceDetail,
-  InstanceListItem, QaSessionView, QaTurnView, ReleaseView, ReviewDetail, StepCheckOutcome,
+  InstanceListItem, QaAskOutcome, QaSessionView, QaTurnAccepted, QaTurnView, ReleaseView, ReviewDetail, StepCheckOutcome,
   TaskInstanceView, TrackActivityRequest,
 } from './types';
 
@@ -12,6 +12,7 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public requestId: string,
+    public details?: unknown,
   ) {
     super(message);
   }
@@ -46,7 +47,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const body = await resp.json();
   if (!resp.ok) {
     const err = body as ErrorEnvelope;
-    throw new ApiError(err.error?.code ?? 'UNKNOWN', err.error?.message ?? resp.statusText, err.requestId);
+    throw new ApiError(err.error?.code ?? 'UNKNOWN', err.error?.message ?? resp.statusText, err.requestId,
+      err.error?.details);
   }
   return (body as Envelope<T>).data;
 }
@@ -93,17 +95,40 @@ export const api = {
     request<ActivityEventView[]>(
       `/api/task-instances/${instanceId}/activity?afterCursor=${afterCursor}${limit ? `&limit=${limit}` : ''}`),
 
-  /* ---- ADR-002 P2 答疑会话 ---- */
+  /* ---- ADR-002 P2/P3 答疑会话 ---- */
 
   qaSession: (instanceId: string) =>
     request<QaSessionView>(`/api/task-instances/${instanceId}/qa/session`),
 
-  askQa: (instanceId: string, message: string, stepKey?: string) =>
-    request<QaTurnView>(`/api/task-instances/${instanceId}/qa/turns`, {
+  /** P3：202 → accepted（挂 SSE）；200 → replayed 终态重放。commandId 客户端生成（幂等）。 */
+  askQa: async (instanceId: string, message: string, stepKey?: string): Promise<QaAskOutcome> => {
+    const token = getToken();
+    const resp = await fetch(`/api/task-instances/${instanceId}/qa/turns`, {
       method: 'POST',
-      // commandId 客户端生成：双击/断网重试幂等（runChecks 同款）
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ commandId: crypto.randomUUID(), stepKey, message }),
-    }),
+    });
+    const body = await resp.json();
+    if (!resp.ok) {
+      const err = body as ErrorEnvelope;
+      throw new ApiError(err.error?.code ?? 'UNKNOWN', err.error?.message ?? resp.statusText, err.requestId,
+        err.error?.details);
+    }
+    const data = (body as Envelope<QaTurnAccepted & QaTurnView>).data;
+    return data.streamUrl
+      ? { kind: 'accepted', accepted: { qaSessionId: data.qaSessionId, turnId: data.turnId, streamUrl: data.streamUrl } }
+      : { kind: 'replayed', view: data };
+  },
+
+  cancelQa: (instanceId: string, turnId: string) =>
+    request<{ turnId: string; status: string }>(
+      `/api/task-instances/${instanceId}/qa/turns/${turnId}/cancel`, { method: 'POST' }),
+
+  /** EventSource 不能设 Authorization header → 仅此路径用 ?token=（WS 先例）。 */
+  qaEventsUrl: (streamUrl: string) => `${streamUrl}?token=${encodeURIComponent(getToken() ?? '')}`,
 
   /* ---- M2 评审/发布（docs §9.1） ---- */
 

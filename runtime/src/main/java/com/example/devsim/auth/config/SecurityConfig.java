@@ -37,16 +37,26 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http, TokenAuthFilter tokenAuthFilter,
+                                           QaScopedTokenFilter qaScopedTokenFilter,
                                            ObjectMapper objectMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // SSE 的 ASYNC 二次分发：初始 REQUEST 已鉴权，异步分发线程无
+                        // SecurityContext（TokenAuthFilter 是 OncePerRequestFilter 不重跑），
+                        // 不重鉴权——否则 SseEmitter.complete() 的 re-dispatch 会在响应已
+                        // 提交后抛 Access Denied（ADR-002 P3 实测）
+                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/tasks").permitAll()
                         // WS 握手鉴权在 AuthHandshakeInterceptor（浏览器 WS 无法设头）
                         .requestMatchers("/ws/**").permitAll()
+                        // 内网 Context Gateway：QaScopedTokenFilter 自鉴权（只认轮次级
+                        // scoped token，user token 同样 401）；该路径永不应对公网暴露
+                        .requestMatchers("/internal/qa-context/**").permitAll()
                         .anyRequest().authenticated())
+                .addFilterBefore(qaScopedTokenFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(tokenAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint((req, res, ex) ->

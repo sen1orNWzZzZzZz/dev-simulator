@@ -1,7 +1,10 @@
 package com.example.devsim.runtime.infrastructure;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -16,4 +19,18 @@ public interface QaTurnRepository extends JpaRepository<QaTurnEntity, UUID> {
 
     /** 活跃轮次探测（409 / 孤儿清理）；uk_qa_turn_active 保证至多一行。 */
     Optional<QaTurnEntity> findByQaSessionIdAndStatus(UUID qaSessionId, String status);
+
+    /** scoped token 解析（hash 唯一索引；ADR-002 P3）。 */
+    Optional<QaTurnEntity> findByScopedTokenHash(String scopedTokenHash);
+
+    /**
+     * 终态 CAS（ADR-002 P3）：仅当仍 RUNNING 才迁移——cancel（HTTP 线程）与
+     * complete/failBestEffort（qa-turn 执行线程）并发时靠原子条件更新避免
+     * 乐观锁互踩（实测：cancel 与 runner 迟到失败回写竞争 → 500）。
+     * 返回 0 = 已被并发迁移（调用方按库里最新状态收尾）。
+     */
+    @Modifying(clearAutomatically = true)
+    @Query("update versioned QaTurnEntity t set t.status = :status, t.errorCode = :errorCode,"
+            + " t.completedAt = :completedAt where t.id = :id and t.status = 'RUNNING'")
+    int markTerminalIfRunning(UUID id, String status, String errorCode, Instant completedAt);
 }

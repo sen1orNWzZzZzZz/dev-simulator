@@ -107,7 +107,8 @@ class QaContextSnapshotBuilderTest {
         when(activityEvents.findByTaskInstanceIdAndCursorGreaterThanOrderByCursorAsc(
                 eq(instanceId), anyLong(), any(Limit.class))).thenReturn(List.of());
 
-        builder = new QaContextSnapshotBuilder(steps, checkExecutions, activityEvents,
+        builder = new QaContextSnapshotBuilder(
+                new QaContextReadService(steps, checkExecutions, activityEvents, mapper),
                 releases, new TaskCatalogService(releases, loader), mapper);
     }
 

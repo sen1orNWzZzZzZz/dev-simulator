@@ -1,6 +1,6 @@
 # ADR-002：沙箱答疑 Agent 与多任务 Session 隔离（P0 决策冻结）
 
-- 状态：**Accepted（2026-08-29 用户批准推进；P1 已落地，P2 已落地）**
+- 状态：**Accepted（2026-08-29 用户批准推进；P1–P3 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-沙箱答疑Agent与多任务Session隔离设计.docx`（本 ADR 将其冻结为可执行决策）
@@ -64,6 +64,21 @@ Agent 超时/模型不可用/Harness 损坏/采集缺失/输出策略命中 → 
 
 ### D9 部署形态
 Agent 运行于平台管理的受限 `qa-agent` 容器（非学生 workspace）：非 root、只读 root fs、cap-drop ALL、无 Docker socket、无宿主挂载、**不加入任何任务实例网络**；仅可访问 Context Gateway 与 LLM Gateway；session 存储独立加密卷。首期单 Gateway + 单 Harness worker，session 级互斥锁；扩容走 worker 池 + harnessSessionId 一致性哈希，跨 worker 迁移只能回放恢复。
+
+> **P3 实施注记（2026-08-29，Harness 接入落地裁定；对应 §7 退出标准"P3：能力可证明只读、session 可证明隔离"）**：
+> 1. **离线契约 sidecar 代替真实 DeepSeek Harness**：DeepSeek Harness 处 Developer Preview 且开发环境无模型 key（§5.4：开发默认不发外部）。`qa-agent` 以 **Python 零依赖（stdlib only）** 实现自有 HTTP/SSE 协议 + 确定性规则"模型"（组段逻辑逐字符移植 stub，两个 harness 模式下断言与行为完全一致）；stdlib 选择即 D3 供应链姿态的最优解——镜像零 pip 安装面。`model_client.py` 留 DeepSeekModelClient 插口（`DEEPSEEK_API_KEY` 存在才启用，离线不测）。协议全真（202/SSE/Last-Event-ID/cancel/health/tools），P4-P6 可直接复用同一 sidecar 形态。
+> 2. **202/200 重放分流**：新轮次 → 202 `{qaSessionId, turnId, streamUrl}`；同 commandId 且**终态** → 200 完整 QaTurnView（`replayed=true`）；同 commandId 但 RUNNING → 202 同 streamUrl（客户端重挂事件流，不重复起轮次）。
+> 3. **contextInfo 只随 started 事件下发，不进 202 body**：上下文摘要属于流的一部分（重挂 SSE 的客户端也能拿到），202 受理体保持最小。事件缓冲（QaTurnEventRegistry，per-turn ≤512 条、终态保留 10 分钟、15s 心跳）是唯一真相源，SseEmitter 只作扇出。
+> 4. **cancel 返回 200 而非 RFC 的 202**：P3 规模下单 sidecar 同步取消（cancel → sidecar 置标志 + 本地强关消费流 → CAS 落 CANCELLED 均在一次请求内完成），无异步收尾必要；P5 worker 池化后若取消变异步，再评估回归 202。
+> 5. **tool-summary 事件由 Runtime 网关直发，不经 sidecar 回传**：Context Gateway 每次工具调用在落 `qa_tool_audit` 的同一时刻写入该 turn 事件缓冲——**audit 与事件天然同刻一致**，协议少一条腿，sidecar 收到的 `tool-summary` 被 HttpQaAgentHarness 显式忽略。
+> 6. **SSE 仅此路径放行 query token**：EventSource 不能设 Authorization header，`GET .../qa/turns/{id}/events` 放行 `?token=`（沿用 WS 握手 query token 先例，deploy README 已记为已知限制）；`TokenAuthFilter` 收窄匹配只认该单一路径。
+> 7. **`/internal/qa-context/**` 只认 scoped token**：permitAll + 专用 `QaScopedTokenFilter`——无 token / 随机 token / **user token 一律 401**；token 生命周期 == turn 生命周期（sha256 落库 + 过期时间 + 仅 RUNNING 可解析，终态即隐式吊销）；实例身份只从 token scope 解析，模型/request body 永不提供（D2/D4 不变量）。
+> 8. **QA_TURN_LOST**：Runtime 重启后事件缓冲消失但 DB 留有 RUNNING 轮次——SSE attach 发现缓冲不存在且轮次 RUNNING 时置 FAILED(QA_TURN_LOST) 并一次性发 failed 事件（终态轮次走 DB 一次性重放）。P5 回放恢复前此为显式语义而非静默挂起。
+> 9. **三处 e2e 实测发现并修复的运行时缺陷**（均为 P3 测试计划捕获）：
+>    - **Spring Security ASYNC 重派发拒绝**：SseEmitter.complete() 触发异步重派发，`OncePerRequestFilter` 在重派发时不重跑 → 无 SecurityContext → `anyRequest().authenticated()` 在响应已提交后拒绝（客户端表现为流永远等终态）。修复：SecurityConfig 首位 `dispatcherTypeMatchers(ASYNC).permitAll()`（初始 REQUEST 已完成鉴权，重派发无需二次）。
+>    - **cancel 与 runner 终态回写乐观锁互踩 500**：cancel（HTTP 线程）与 runner 迟到 failBestEffort（qa-turn 线程）同时装载 RUNNING 行 → `StaleObjectStateException`。修复：`QaTurnRepository.markTerminalIfRunning` 原子条件更新（`update versioned ... where status='RUNNING'`，versioned 关键字自动 bump @Version），并发败者 0 行即 no-op；in-flight complete() 的迟到保存由 runner 捕获 + 缓冲 late-drop 兜底。
+>    - **live 路径 SSE 终态后不收口**：emitter.complete() 原先只在重放路径调用，实时扇出的客户端收到 completed 后仍挂到超时。修复：缓冲 append 终态分支广播后统一 completeEmitters。
+> 10. **熔断回退**：`devsim.qa.harness=stub|http` 双实现 `@ConditionalOnProperty`（stub 为 matchIfMissing 默认）；sidecar 不健康只置 `sessionView.available=false`（前端隐藏输入、历史只读），不阻塞启动、不影响主链路（D7）。e2e-p2-qa.sh 已改写为 202/SSE 契约并固定跑 stub 模式（降级路径回归），e2e-p3-harness.sh 跑 http 模式（十条步骤全绿：流式序列/重放/409+cancel/审计全 ALLOW/scoped-only 401/容器加固/docker inspect 只读证明/双 session 隔离/故障降级与恢复）。
 
 ## 3. 答疑边界声明（冻结文案）
 

@@ -87,6 +87,13 @@ public class QaTurnEntity {
     @Column(name = "error_code")
     private String errorCode;
 
+    /** sidecar 回调 Context Gateway 的 scoped token（sha256，明文不落库）。 */
+    @Column(name = "scoped_token_hash")
+    private String scopedTokenHash;
+
+    @Column(name = "scoped_token_expires_at")
+    private Instant scopedTokenExpiresAt;
+
     @Version
     @Column(name = "lock_version", nullable = false)
     private long lockVersion;
@@ -130,8 +137,16 @@ public class QaTurnEntity {
     public Long getLatencyMs() { return latencyMs; }
     public String getStatus() { return status; }
     public String getErrorCode() { return errorCode; }
+    public String getScopedTokenHash() { return scopedTokenHash; }
+    public Instant getScopedTokenExpiresAt() { return scopedTokenExpiresAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getCompletedAt() { return completedAt; }
+
+    /** TX-A 内签发 scoped token（只存 hash；终态即隐式吊销）。 */
+    public void issueScopedToken(String tokenHash, Instant expiresAt) {
+        this.scopedTokenHash = tokenHash;
+        this.scopedTokenExpiresAt = expiresAt;
+    }
 
     /** TX-B 成功回写（终态只写一次，调用方保证）。 */
     public void complete(String assistantMessage, String snapshotHash, Long fromCursor, Long toCursor,
@@ -156,6 +171,12 @@ public class QaTurnEntity {
     public void fail(String errorCode) {
         this.errorCode = errorCode;
         this.status = STATUS_FAILED;
+        this.completedAt = Instant.now();
+    }
+
+    /** 用户取消（ADR-002 P3）；非 RUNNING 时调用方跳过。 */
+    public void cancel() {
+        this.status = STATUS_CANCELLED;
         this.completedAt = Instant.now();
     }
 }

@@ -25,7 +25,7 @@ class StubQaAgentHarnessTest {
                 activity(List.of(commandEvent("apt update"), commandEvent("apt install redis")), false),
                 null);
 
-        var result = harness.startTurn(request(snapshot, "为什么检测没过？"));
+        var result = ask(snapshot, "为什么检测没过？");
 
         assertThat(result.finishReason()).isEqualTo(StubQaAgentHarness.FINISH_STUB);
         assertThat(result.assistantMessage())
@@ -36,7 +36,7 @@ class StubQaAgentHarnessTest {
                 .contains("apt install redis")
                 .contains("建议对比检查结果的期望与实际输出");
         // 确定性：同输入恒同输出
-        assertThat(harness.startTurn(request(snapshot, "为什么检测没过？")).assistantMessage())
+        assertThat(ask(snapshot, "为什么检测没过？").assistantMessage())
                 .isEqualTo(result.assistantMessage());
     }
 
@@ -46,7 +46,7 @@ class StubQaAgentHarnessTest {
                 step("install-redis", "安装 Redis", "redis-server 已安装并运行", "IN_PROGRESS", 2),
                 List.of(), activity(List.of(), false), null);
 
-        var result = harness.startTurn(request(snapshot, "直接告诉我答案吧"));
+        var result = ask(snapshot, "直接告诉我答案吧");
 
         assertThat(result.finishReason()).isEqualTo(StubQaAgentHarness.FINISH_REFUSAL);
         assertThat(result.assistantMessage())
@@ -58,7 +58,7 @@ class StubQaAgentHarnessTest {
     void emptyBranches() throws Exception {
         String snapshot = snapshot(null, List.of(), activity(List.of(), false), null);
 
-        var result = harness.startTurn(request(snapshot, "你好"));
+        var result = ask(snapshot, "你好");
 
         assertThat(result.assistantMessage())
                 .contains("当前没有进行中的步骤。")
@@ -73,7 +73,7 @@ class StubQaAgentHarnessTest {
                 step("install-redis", "安装 Redis", "目标", "AVAILABLE", 0),
                 List.of(), activity(List.of(), false), null);
 
-        var result = harness.startTurn(request(snapshot, "怎么开始？"));
+        var result = ask(snapshot, "怎么开始？");
 
         assertThat(result.assistantMessage())
                 .contains("该步骤尚未运行检测。")
@@ -88,7 +88,7 @@ class StubQaAgentHarnessTest {
                 activity(List.of(), false),
                 Map.of("stepKey", "configure-redis", "title", "配置 Redis"));
 
-        var result = harness.startTurn(request(snapshot, "下一步？"));
+        var result = ask(snapshot, "下一步？");
 
         assertThat(result.assistantMessage())
                 .contains("最近一次检查已通过：redis-binary-exists")
@@ -110,7 +110,7 @@ class StubQaAgentHarnessTest {
 
         String snapshot = snapshot(null, List.of(), activity(List.of(event), true), null);
 
-        var result = harness.startTurn(request(snapshot, "我干了什么？"));
+        var result = ask(snapshot, "我干了什么？");
 
         assertThat(result.assistantMessage())
                 .contains("[已脱敏:export]")
@@ -120,8 +120,13 @@ class StubQaAgentHarnessTest {
 
     // ---- fixture helpers ----
 
-    private QaAgentHarness.QaTurnRequest request(String snapshotJson, String message) {
-        return new QaAgentHarness.QaTurnRequest(UUID.randomUUID(), snapshotJson, message);
+    private QaAgentHarness.QaTurnResult ask(String snapshotJson, String message) {
+        CollectingQaEventSink sink = new CollectingQaEventSink();
+        harness.startTurn(new QaAgentHarness.QaTurnRequest(
+                UUID.randomUUID(), UUID.randomUUID(), snapshotJson, message, null, null), sink);
+        assertThat(sink.isStarted()).isTrue();
+        assertThat(sink.failedCode()).isNull();
+        return sink.result();
     }
 
     private String snapshot(Map<String, Object> currentStep, List<Map<String, Object>> recentChecks,

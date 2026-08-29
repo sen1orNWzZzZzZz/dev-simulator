@@ -16,8 +16,13 @@ import java.util.regex.Pattern;
  *
  * 回答结构（四段）：当前状态 / 最近检查 / 最近操作 / 下一步建议。
  * 越界请求（要答案、求代做）按 D1 封顶 diagnostic 拒答。
+ *
+ * devsim.qa.harness=stub（默认，matchIfMissing）时启用——离线开发默认值，
+ * 也是 sidecar 不可用时的熔断回退路径（ADR §6）。
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "devsim.qa.harness", havingValue = "stub", matchIfMissing = true)
 public class StubQaAgentHarness implements QaAgentHarness {
 
     public static final String PROVIDER = "stub";
@@ -45,17 +50,39 @@ public class StubQaAgentHarness implements QaAgentHarness {
     }
 
     @Override
-    public QaTurnResult startTurn(QaTurnRequest request) {
+    public QaTurnHandle startTurn(QaTurnRequest request, QaEventSink sink) {
         JsonNode snapshot = parse(request.snapshotJson());
         String currentState = currentStateSection(snapshot);
+        List<String> sections = new ArrayList<>();
+        String finishReason;
         if (OUT_OF_SCOPE.matcher(request.userMessage()).find()) {
-            return new QaTurnResult(REFUSAL + "\n" + currentState, FINISH_REFUSAL, 0, 0);
+            sections.add(REFUSAL);
+            sections.add(currentState);
+            finishReason = FINISH_REFUSAL;
+        } else {
+            sections.add(currentState);
+            sections.add(recentCheckSection(snapshot));
+            sections.add(recentActivitySection(snapshot));
+            sections.add(suggestionSection(snapshot));
+            finishReason = FINISH_STUB;
         }
-        String answer = currentStateSection(snapshot)
-                + "\n" + recentCheckSection(snapshot)
-                + "\n" + recentActivitySection(snapshot)
-                + "\n" + suggestionSection(snapshot);
-        return new QaTurnResult(answer, FINISH_STUB, 0, 0);
+        // 同步发事件（段落即 token 分片，与 sidecar 规则模型对齐）；组段逻辑不变
+        sink.onStarted();
+        for (String section : sections) {
+            sink.onToken(section);
+        }
+        sink.onCompleted(new QaTurnResult(String.join("\n", sections), finishReason, 0, 0));
+        return new QaTurnHandle(request.turnId());
+    }
+
+    @Override
+    public void cancelTurn(java.util.UUID turnId) {
+        // stub 同步执行：startTurn 返回即终态，无可取消（no-op）
+    }
+
+    @Override
+    public void closeSession(java.util.UUID harnessSessionId) {
+        // stub 无会话状态（no-op）
     }
 
     @Override
