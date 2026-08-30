@@ -108,7 +108,8 @@ class QaContextSnapshotBuilderTest {
                 eq(instanceId), anyLong(), any(Limit.class))).thenReturn(List.of());
 
         builder = new QaContextSnapshotBuilder(
-                new QaContextReadService(steps, checkExecutions, activityEvents, mapper),
+                new QaContextReadService(steps, checkExecutions, activityEvents,
+                        new QaPolicyService("", false), mapper),
                 releases, new TaskCatalogService(releases, loader), mapper);
     }
 
@@ -197,6 +198,69 @@ class QaContextSnapshotBuilderTest {
         JsonNode node = mapper.readTree(snapshot.json());
         assertThat(node.path("nextStep").path("stepKey").asText()).isEqualTo("step-two");
         assertThat(node.path("nextStep").path("title").asText()).isEqualTo("Step Two");
+    }
+
+    @Test
+    void hintsFilteredByPolicyLadderAndWithheldSetComplete() throws Exception {
+        // P4：step-one 带四级 hints + solution 阈值声明；默认封顶 diagnostic
+        String yaml = """
+                apiVersion: simulator.dev/v1alpha1
+                kind: Task
+                metadata: { id: hinted, version: 1.0.0, title: Hinted }
+                environment:
+                  sandbox: { image: simulator/java-dev:21 }
+                steps:
+                  - id: step-one
+                    title: Step One
+                    objective: 目标
+                    instructions: noop
+                    completion:
+                      all:
+                        - check: { id: c1, type: command.exists, params: { command: bash } }
+                    hints:
+                      - { id: h-c, level: conceptual, content: 概念内容 }
+                      - { id: h-d, level: diagnostic, when: { failedAttemptsGte: 0 }, content: 诊断内容 }
+                      - { id: h-o, level: operational, content: 操作内容不暴露 }
+                      - { id: h-s, level: solution, content: 解法内容不暴露 }
+                  - id: step-two
+                    title: Step Two
+                    objective: 目标二
+                    instructions: noop
+                    completion:
+                      all:
+                        - check: { id: c2, type: command.exists, params: { command: sh } }
+                completion:
+                  requiredSteps: [step-one, step-two]
+                assistance:
+                  agent:
+                    enabled: true
+                    behavior: { strategy: progressive-hints, revealAnswerAfterAttempts: 6 }
+                """;
+        TaskYamlLoader loader = new TaskYamlLoader();
+        String definitionJson = mapper.writeValueAsString(loader.readTree(yaml));
+        TaskReleaseEntity hintedRelease = new TaskReleaseEntity(
+                instance.getReleaseId(), UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1",
+                "digest-1", definitionJson);
+        TaskReleaseRepository releases = mock(TaskReleaseRepository.class);
+        when(releases.findById(instance.getReleaseId())).thenReturn(Optional.of(hintedRelease));
+        QaContextSnapshotBuilder hintedBuilder = new QaContextSnapshotBuilder(
+                new QaContextReadService(steps, checkExecutions, activityEvents,
+                        new QaPolicyService("", false), mapper),
+                releases, new TaskCatalogService(releases, loader), mapper);
+
+        var snapshot = hintedBuilder.build(instance, session, "step-one");
+
+        JsonNode node = mapper.readTree(snapshot.json());
+        JsonNode currentStep = node.path("currentStep");
+        assertThat(currentStep.path("allowedHintLevel").asText()).isEqualTo("diagnostic");
+        assertThat(currentStep.path("hints")).hasSize(2);
+        assertThat(currentStep.path("hints").findValuesAsText("content"))
+                .containsExactlyInAnyOrder("概念内容", "诊断内容");
+        assertThat(node.path("policy").path("maxHintLevel").asText()).isEqualTo("diagnostic");
+        assertThat(snapshot.effectiveLevel()).isEqualTo(QaHintLevel.DIAGNOSTIC);
+        // guard 保护集：未暴露的全部内容（含越级两项）
+        assertThat(snapshot.withheldHintContents())
+                .containsExactlyInAnyOrder("操作内容不暴露", "解法内容不暴露");
     }
 
     @Test

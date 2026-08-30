@@ -2,7 +2,7 @@ apiVersion: simulator.dev/v1alpha1
 kind: Task
 metadata:
   id: redis-install-and-configure
-  version: 1.0.0
+  version: 1.3.0
   title: 安装并配置 Redis
   description: 在 Linux 环境中安装 Redis、启用 AOF 并验证读写。
   tags: [linux, redis, middleware]
@@ -69,6 +69,14 @@ steps:
         when: { failedAttemptsGte: 2 }
         level: conceptual
         content: 先确认系统使用的包管理器。
+      - id: verify-install-path
+        when: { failedAttemptsGte: 1 }
+        level: diagnostic
+        content: 对比 dpkg -l 的安装记录与 which redis-server 的输出，确认包装没装上还是路径不在 PATH。
+      - id: full-install-command
+        when: { failedAttemptsGte: 6 }
+        level: solution
+        content: 依次执行 sudo apt update 与 sudo apt install -y redis-server，然后重新运行检测。
   - id: configure-aof
     title: 启用 AOF
     objective: Redis 运行配置 appendonly 为 yes

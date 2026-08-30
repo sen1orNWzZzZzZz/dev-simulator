@@ -9,6 +9,7 @@ import com.example.devsim.runtime.infrastructure.TaskActivityEventEntity;
 import com.example.devsim.runtime.infrastructure.TaskActivityEventRepository;
 import com.example.devsim.runtime.infrastructure.TaskInstanceEntity;
 import com.example.devsim.shared.error.ApiException;
+import com.example.devsim.task.domain.AssistancePolicy;
 import com.example.devsim.task.domain.StepDefinition;
 import com.example.devsim.task.domain.TaskDefinition;
 import com.example.devsim.task.infrastructure.TaskReleaseEntity;
@@ -23,7 +24,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -31,7 +31,8 @@ import java.util.UUID;
  * 不可变快照）与 Context Gateway（sidecar 工具调用）复用同一份读取逻辑——
  * 数据边界只在这里定义一次：只用 check_execution 行字段（status/summary，
  * 不碰 evidence payload）、已脱敏的 activity 事件、PUBLIC 任务定义；
- * hints 只暴露 conceptual/diagnostic 级（策略封顶 diagnostic，D1）。
+ * hints 暴露由 {@link QaPolicyService} 阶梯解析决定（P4 起替代硬编码白名单，
+ * 默认配置下等价于原 conceptual/diagnostic 白名单）。
  *
  * 所有节点逐层 LinkedHashMap 构建（Jackson 不保证 HashMap 键序，
  * 快照 hash 必须确定性）。
@@ -42,20 +43,34 @@ public class QaContextReadService {
 
     /** 工具/快照共用的活动窗口上限（RFC §11 recentOperationLimit 50）。 */
     public static final int ACTIVITY_WINDOW = 50;
-    /** D1 提示阶梯封顶 diagnostic：只暴露这两个级别的作者 hints。 */
-    private static final Set<String> EXPOSED_HINT_LEVELS = Set.of("conceptual", "diagnostic");
 
     private final StepInstanceRepository steps;
     private final CheckExecutionRepository checkExecutions;
     private final TaskActivityEventRepository activityEvents;
+    private final QaPolicyService policyService;
     private final ObjectMapper mapper;
 
     public QaContextReadService(StepInstanceRepository steps, CheckExecutionRepository checkExecutions,
-                                TaskActivityEventRepository activityEvents, ObjectMapper mapper) {
+                                TaskActivityEventRepository activityEvents, QaPolicyService policyService,
+                                ObjectMapper mapper) {
         this.steps = steps;
         this.checkExecutions = checkExecutions;
         this.activityEvents = activityEvents;
+        this.policyService = policyService;
         this.mapper = mapper;
+    }
+
+    /** 策略解析输入（release digest 为课程白名单键；assistance 为作者声明段）。 */
+    public record PolicyContext(String releaseDigest, AssistancePolicy assistance) {
+    }
+
+    /** 逐步解析生效策略；startedAt 为 null（存量行/未参与）时 afterSeconds 按不满足处理。 */
+    public QaPolicyService.EffectivePolicy policyFor(PolicyContext ctx, StepDefinition def,
+                                                     StepInstanceEntity step) {
+        long elapsed = step.getStartedAt() == null ? -1
+                : java.time.Duration.between(step.getStartedAt(), java.time.Instant.now()).getSeconds();
+        return policyService.resolve(ctx.releaseDigest(), ctx.assistance(), def,
+                step.getAttemptCount(), elapsed);
     }
 
     public List<StepInstanceEntity> stepsOf(UUID instanceId) {
@@ -124,8 +139,9 @@ public class QaContextReadService {
         return task;
     }
 
+    /** 当前步骤节点：状态 + 生效提示级别 + 可暴露 hints（P4 策略消费点，RFC §8 allowedHintLevel）。 */
     public Map<String, Object> stepNode(StepInstanceEntity step, TaskDefinition definition,
-                                        String selectionSource) {
+                                        String selectionSource, QaPolicyService.EffectivePolicy policy) {
         StepDefinition def = definition.steps().stream()
                 .filter(s -> s.id().equals(step.getStepKey())).findFirst().orElse(null);
         Map<String, Object> node = new LinkedHashMap<>();
@@ -135,12 +151,27 @@ public class QaContextReadService {
         node.put("status", step.getStatus());
         node.put("attemptCount", step.getAttemptCount());
         node.put("selectionSource", selectionSource);
+        node.put("allowedHintLevel", policy.maxLevel().yaml());
+        node.put("hints", hintNodes(policy.eligibleHints()));
         return node;
     }
 
-    /** get_task_context 的完整步骤列表：说明 + 状态 + 公开 hints（conceptual/diagnostic）。 */
+    private static List<Map<String, Object>> hintNodes(List<QaPolicyService.ResolvedHint> hints) {
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (QaPolicyService.ResolvedHint hint : hints) {
+            Map<String, Object> h = new LinkedHashMap<>();
+            h.put("id", hint.id());
+            h.put("level", hint.level());
+            h.put("content", hint.content());
+            nodes.add(h);
+        }
+        return nodes;
+    }
+
+    /** get_task_context 的完整步骤列表：说明 + 状态 + 按策略生效的 hints。 */
     public List<Map<String, Object>> stepListNode(TaskDefinition definition,
-                                                  List<StepInstanceEntity> stepInstances) {
+                                                  List<StepInstanceEntity> stepInstances,
+                                                  PolicyContext policyContext) {
         List<Map<String, Object>> list = new ArrayList<>();
         for (StepInstanceEntity s : orderedByDefinition(definition, stepInstances)) {
             StepDefinition def = definition.steps().stream()
@@ -152,19 +183,9 @@ public class QaContextReadService {
             node.put("instructions", def == null ? "" : def.instructions());
             node.put("status", s.getStatus());
             node.put("attemptCount", s.getAttemptCount());
-            List<Map<String, Object>> hints = new ArrayList<>();
-            if (def != null && def.hints() != null) {
-                for (StepDefinition.Hint hint : def.hints()) {
-                    if (hint.level() != null && EXPOSED_HINT_LEVELS.contains(hint.level())) {
-                        Map<String, Object> h = new LinkedHashMap<>();
-                        h.put("id", hint.id());
-                        h.put("level", hint.level());
-                        h.put("content", hint.content());
-                        hints.add(h);
-                    }
-                }
-            }
-            node.put("hints", hints);
+            QaPolicyService.EffectivePolicy policy = policyFor(policyContext, def, s);
+            node.put("allowedHintLevel", policy.maxLevel().yaml());
+            node.put("hints", hintNodes(policy.eligibleHints()));
             list.add(node);
         }
         return list;

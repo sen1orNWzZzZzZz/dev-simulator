@@ -1,6 +1,6 @@
 # ADR-002：沙箱答疑 Agent 与多任务 Session 隔离（P0 决策冻结）
 
-- 状态：**Accepted（2026-08-29 用户批准推进；P1–P3 已落地）**
+- 状态：**Accepted（2026-08-29 用户批准推进；P1–P4 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-沙箱答疑Agent与多任务Session隔离设计.docx`（本 ADR 将其冻结为可执行决策）
@@ -18,6 +18,17 @@
 - 前端首次打开与每次新 session 首条消息固定展示身份声明（文案见 §3），同时写入平台 system policy，**任务作者不可覆盖**；
 - 提示阶梯四级（conceptual/diagnostic/operational/solution）与现有 `Hint.level` 对齐；**平台默认封顶 diagnostic**；`solution` 必须作者显式内容 + 平台级课程策略开关 + 达到尝试阈值，模型不得自行还原隐藏答案；
 - 每轮最多推进一个关键诊断假设；产品层不提供"自动修复/一键执行"按钮。
+
+> **P4 实施注记（2026-08-30，策略闭环落地裁定；对应 §7 退出标准"P4：代做与隐藏答案测试通过"）**：
+> 1. **阶梯解析集中于 `QaPolicyService.resolve`（唯一策略源）**：`QaHintLevel` 枚举定序 conceptual<diagnostic<operational<solution；平台封顶 diagnostic，`devsim.qa.policy.operational-allowlist`（release digest 白名单，默认空）提升至 operational（§21.2 裁定 1）；作者 `behavior.maxHintLevel` 只许收窄（min 语义），不得扩大平台权限。快照 `currentStep.allowedHintLevel+hints`（RFC §8 既有字段做实）、Context Gateway `stepListNode`、`qa_turn.max_hint_level` 落库、双 harness 组段四处全部消费同一 resolve 结果；判定理由链（`platform-cap=…`、`solution-gate:blocked(…)` 等）随 EffectivePolicy 透出供审计与预览。
+> 2. **solution 三重门配置形态**（缺一不升，§11"作者显式内容"落地）：平台开关 `devsim.qa.policy.solution-enabled`（默认 false）∧ 作者 `behavior.revealAnswerAfterAttempts` 阈值已声明且 `attemptCount >= 阈值` ∧ 该步存在 solution 级作者 hint。两个平台开关均走 application.yml/env，首期默认全关——solution 内容即使作者写足了阈值与内容也不出（e2e-p4 第 6 步实证）。
+> 3. **输出 guard 在 Runtime 侧（`QaOutputGuard`），sidecar 不可信故扫描不放容器内**：三条规则——`QA-GUARD-HINT-LEAK`（未暴露 hint 内容指纹 contains 匹配）/ `QA-GUARD-ACTION-CLAIM`（声称代执行正则）/ `QA-GUARD-ANSWER-CLAIM`（声称完整答案正则）。命中语义（裁定）：泄漏的 completed **不进事件流**，以 failed{errorCode:`QA_POLICY_BLOCK`, policyBlock:true} 收口，轮次置 FAILED + `qa_turn.guard_rule` 落规则 ID（V8）。**不做降级别重生成**：RFC §17 为"可"项，当前双 harness 皆确定性（同输入必同出，重生成无意义），真实模型接入时再实现。已知限制：guard 扫终态完整消息，已流出 token 不可撤回——真实防线在数据面（未授权内容不进快照/工具结果），guard 是回归防线；token 级缓冲随真实模型评估。
+> 4. **YAML 收紧（导入即拒，错误码语义化）**：schema behavior 加 `maxHintLevel` 枚举（仓库根与 runtime resources 两份同步）；`TaskSemanticValidator` 新增三条 error——`TASK_DEF_AGENT_EXECUTION_FORBIDDEN`（mayExecuteCommands=true，D1 首期强制 false）、`TASK_DEF_STRATEGY_DIRECT_FORBIDDEN`（direct 必须过平台开关，P4 不提供该开关）、`TASK_DEF_SOLUTION_HINT_WITHOUT_THRESHOLD`（有 solution hint 但无 revealAnswerAfterAttempts＝永远锁死的作者笔误）。计划中的第四条 warning（`TASK_DEF_REVEAL_THRESHOLD_UNUSED`）**撤销**：`ValidationIssue/ValidationReport` 无 severity 分级，任何 issue 都失败导入；而"有阈值无 solution hint"无害（三重门在缺内容时自然关闭），不值得为此引入 severity 机制。
+> 5. **`step_instance.started_at`（V8）作为 `afterSeconds` when 条件的时钟**：首个 AVAILABLE→CHECKING 迁移时打点（markEngagedIfFirst，只写一次）；存量行 null → afterSeconds 视为不满足（保守方向，宁缺提示不越级）。作者预览中 afterSeconds 同样按不满足处理（纯定义侧模拟无实例时钟）。
+> 6. **作者预览＝纯 API**（无前端页面）：`GET /api/admin/releases/{releaseId}/qa-preview?stepKey=&attempts=`（TASK_AUTHOR/TASK_REVIEWER/PLATFORM_ADMIN，student 403）；逐步返回 effectiveMaxLevel + reasons + eligibleHints + withheldHintCount，attempts 参数模拟失败次数验证递进。零新数据面，直接复用 QaPolicyService。
+> 7. **拒答正则扩充（stub 与 rule_model.py 逐字对齐）**：新增 `隐藏检测|隐藏检查|隐藏用例|参考实现`（`参考答案|标准答案` 被既有`答案`词覆盖）；收窄措辞避免误伤"隐藏文件"类正常提问（两侧单测各带误伤防护用例）。eligible hints 非空时组段追加段五"作者提示（级别中文）：内容"（取最高级别一条）。
+> 8. **cancel 竞态修复（e2e-p3-harness http 回归捕获，P4 轮次守卫改动引入的并发面回归）**：原 cancel 顺序"先 harness.cancelTurn 断流、后落终态"留出窗口——runner 被关流唤醒时轮次仍 RUNNING，被误判"无终态协议违约"抢着置 FAILED（cancel 返回 FAILED/QA_HARNESS_ERROR）。修复：`QaTurnService.cancelTurn` 先 append cancelled + CAS CANCELLED、再断流（断流本身 best-effort 语义不变）；`QaTurnRunner` 无终态分支尊重缓冲终态（append 被丢弃即说明取消已先行落终态，静默收尾不再回写 FAILED）。runner 兜底 catch 日志补堆栈。
+> 9. **验收素材**：redis 任务包 install-redis 步补 conceptual/diagnostic/solution 三级 hints（版本升 1.3.0，开发库 1.0.0–1.2.0 已被历史导入占用；按内容 digest 幂等，同版本不同内容拒绝导入）。e2e-p4-policy.sh 九步全绿（stub）；回归：201 Java 单测、20 sidecar python 单测、e2e-p2-qa(stub)/e2e-p3-harness(http)/auth-smoke/ws-auth-smoke/e2e-m1/e2e-m2/e2e-p1-activity/npm build 全绿。
 
 ### D2 Session 模型与隔离不变量
 - 业务唯一键 `(user_id, task_instance_id, agent_policy_version)`，DB 唯一约束；`harness_session_id` 为随机 UUID，不向 Agent 容器暴露用户/任务 ID；

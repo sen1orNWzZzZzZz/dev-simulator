@@ -87,6 +87,10 @@ public class QaTurnEntity {
     @Column(name = "error_code")
     private String errorCode;
 
+    /** P4 输出 guard 命中规则 ID（QA-GUARD-*，逗号拼接；null=未命中）。 */
+    @Column(name = "guard_rule")
+    private String guardRule;
+
     /** sidecar 回调 Context Gateway 的 scoped token（sha256，明文不落库）。 */
     @Column(name = "scoped_token_hash")
     private String scopedTokenHash;
@@ -137,6 +141,7 @@ public class QaTurnEntity {
     public Long getLatencyMs() { return latencyMs; }
     public String getStatus() { return status; }
     public String getErrorCode() { return errorCode; }
+    public String getGuardRule() { return guardRule; }
     public String getScopedTokenHash() { return scopedTokenHash; }
     public Instant getScopedTokenExpiresAt() { return scopedTokenExpiresAt; }
     public Instant getCreatedAt() { return createdAt; }
@@ -172,6 +177,12 @@ public class QaTurnEntity {
         this.errorCode = errorCode;
         this.status = STATUS_FAILED;
         this.completedAt = Instant.now();
+    }
+
+    /** 输出 guard 命中（P4）：FAILED + 规则 ID 留痕。 */
+    public void failWithGuard(String errorCode, String guardRule) {
+        fail(errorCode);
+        this.guardRule = guardRule;
     }
 
     /** 用户取消（ADR-002 P3）；非 RUNNING 时调用方跳过。 */

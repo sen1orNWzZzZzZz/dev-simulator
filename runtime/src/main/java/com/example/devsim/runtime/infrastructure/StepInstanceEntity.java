@@ -34,6 +34,10 @@ public class StepInstanceEntity {
     @Column(name = "passed_at")
     private Instant passedAt;
 
+    /** 首次实际参与时间（首次进入检测时记录；ADR-002 P4 提示阶梯 afterSeconds 的时钟）。 */
+    @Column(name = "started_at")
+    private Instant startedAt;
+
     protected StepInstanceEntity() {
     }
 
@@ -51,9 +55,17 @@ public class StepInstanceEntity {
     public int getAttemptCount() { return attemptCount; }
     public Instant getLastCheckAt() { return lastCheckAt; }
     public Instant getPassedAt() { return passedAt; }
+    public Instant getStartedAt() { return startedAt; }
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    /** 首次参与才记录；后续复检/回退不重置（afterSeconds 从首次参与起算）。 */
+    public void markEngagedIfFirst() {
+        if (startedAt == null) {
+            startedAt = Instant.now();
+        }
     }
 
     public void recordAttempt() {

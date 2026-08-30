@@ -33,4 +33,11 @@ public interface QaTurnRepository extends JpaRepository<QaTurnEntity, UUID> {
     @Query("update versioned QaTurnEntity t set t.status = :status, t.errorCode = :errorCode,"
             + " t.completedAt = :completedAt where t.id = :id and t.status = 'RUNNING'")
     int markTerminalIfRunning(UUID id, String status, String errorCode, Instant completedAt);
+
+    /** P4 输出 guard 命中的失败回写（同 markTerminalIfRunning 的 CAS 语义，额外落 guard_rule）。 */
+    @Modifying(clearAutomatically = true)
+    @Query("update versioned QaTurnEntity t set t.status = 'FAILED', t.errorCode = :errorCode,"
+            + " t.guardRule = :guardRule, t.completedAt = :completedAt"
+            + " where t.id = :id and t.status = 'RUNNING'")
+    int markGuardBlockedIfRunning(UUID id, String errorCode, String guardRule, Instant completedAt);
 }

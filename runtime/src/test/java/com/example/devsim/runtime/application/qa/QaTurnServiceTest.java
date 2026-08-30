@@ -20,6 +20,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -28,9 +29,12 @@ import java.util.concurrent.RejectedExecutionException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +56,13 @@ class QaTurnServiceTest {
     private TaskReleaseRepository releases;
     private QaAgentHarness harness;
     private QaTurnEventRegistry registry;
+    private QaContextSnapshotBuilder snapshotBuilder;
+
+    private void stubSnapshot(List<String> withheldHintContents) {
+        when(snapshotBuilder.build(any(), any(), any())).thenReturn(
+                new QaContextSnapshotBuilder.BuiltSnapshot("{}", "a".repeat(64), 0, 7, false, 3,
+                        "step-one", "最近检查摘要", QaHintLevel.DIAGNOSTIC, withheldHintContents));
+    }
     private QaTurnService service;
 
     private UUID instanceId;
@@ -113,11 +124,17 @@ class QaTurnServiceTest {
             }
             return 1;
         });
+        when(turns.markGuardBlockedIfRunning(any(), any(), any(), any())).thenAnswer(inv -> {
+            QaTurnEntity turn = turnStore.get(inv.getArgument(0));
+            if (turn == null || !QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+                return 0;
+            }
+            turn.failWithGuard(inv.getArgument(1), inv.getArgument(2));
+            return 1;
+        });
 
-        QaContextSnapshotBuilder snapshotBuilder = mock(QaContextSnapshotBuilder.class);
-        when(snapshotBuilder.build(any(), any(), any())).thenReturn(
-                new QaContextSnapshotBuilder.BuiltSnapshot("{}", "a".repeat(64), 0, 7, false, 3,
-                        "step-one", "最近检查摘要"));
+        snapshotBuilder = mock(QaContextSnapshotBuilder.class);
+        stubSnapshot(List.of());
         when(harness.provider()).thenReturn("stub");
         when(harness.model()).thenReturn("stub-v1");
         when(harness.health()).thenReturn(new QaAgentHarness.HarnessHealth(true, "ok"));
@@ -134,9 +151,9 @@ class QaTurnServiceTest {
         QaTurnCommand turnCommand = new QaTurnCommand(instances, steps, turns, sessionService,
                 new QaScopedTokenService(turns, sessions, Duration.ofMinutes(10)));
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
-        registry = new QaTurnEventRegistry(new ObjectMapper());
+        registry = spy(new QaTurnEventRegistry(new ObjectMapper()));
         QaTurnRunner runner = new QaTurnRunner(instances, sessions, snapshotBuilder, harness,
-                registry, turnCompleter);
+                registry, turnCompleter, new QaOutputGuard());
         service = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
                 runner, registry, harness, sameThreadExecutor());
     }
@@ -254,6 +271,37 @@ class QaTurnServiceTest {
     }
 
     @Test
+    void guardHitBlocksLeakingAnswerWithPolicyBlock() {
+        // P4 输出 guard：harness 产出含未暴露 hint 内容 → 轮次 FAILED(QA_POLICY_BLOCK)
+        // + guard_rule 留痕 + 事件流只有 failed(policyBlock)，泄漏的 completed 不发出
+        stubSnapshot(List.of("绝密解法内容"));
+        org.mockito.Mockito.doAnswer(inv -> {
+            QaEventSink sink = inv.getArgument(1);
+            sink.onStarted();
+            sink.onToken("好，");
+            sink.onCompleted(new QaAgentHarness.QaTurnResult(
+                    "好，绝密解法内容 拿去", StubQaAgentHarness.FINISH_STUB, 0, 0));
+            return new QaAgentHarness.QaTurnHandle(
+                    inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId());
+        }).when(harness).startTurn(any(), any());
+
+        var outcome = service.ask(instanceId, USER, "cmd-guard", null, "正常问题");
+
+        assertThat(outcome.isReplay()).isFalse();
+        QaTurnEntity turn = turnStore.get(outcome.accepted().turnId());
+        assertThat(turn.getStatus()).isEqualTo(QaTurnEntity.STATUS_FAILED);
+        assertThat(turn.getErrorCode()).isEqualTo(QaOutputGuard.ERROR_POLICY_BLOCK);
+        assertThat(turn.getGuardRule()).isEqualTo(QaOutputGuard.RULE_HINT_LEAK);
+        assertThat(turn.getAssistantMessage()).isNull(); // 泄漏内容不落库
+        var events = registry.buffer(turn.getId()).events();
+        assertThat(events).extracting(QaTurnEventRegistry.TurnEvent::type)
+                .containsExactly("started", "token", "failed");
+        assertThat(events.get(2).payloadJson()).contains("\"policyBlock\":true")
+                .contains("QA_POLICY_BLOCK")
+                .doesNotContain("绝密解法内容");
+    }
+
+    @Test
     void executorRejectionFailsTurnAndThrowsBusy() {
         ThreadPoolTaskExecutor rejecting = new ThreadPoolTaskExecutor() {
             @Override
@@ -267,7 +315,8 @@ class QaTurnServiceTest {
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
         QaContextSnapshotBuilder snapshotBuilder = mock(QaContextSnapshotBuilder.class);
         QaTurnService busy = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
-                new QaTurnRunner(instances, sessions, snapshotBuilder, harness, registry, turnCompleter),
+                new QaTurnRunner(instances, sessions, snapshotBuilder, harness, registry, turnCompleter,
+                        new QaOutputGuard()),
                 registry, harness, rejecting);
 
         assertThatThrownBy(() -> busy.ask(instanceId, USER, "cmd-busy", null, "挤不进去"))
@@ -292,6 +341,11 @@ class QaTurnServiceTest {
         assertThat(result.get("status")).isEqualTo(QaTurnEntity.STATUS_CANCELLED);
         assertThat(running.getStatus()).isEqualTo(QaTurnEntity.STATUS_CANCELLED);
         verify(harness).cancelTurn(running.getId());
+        // 终态必须先于断流落地：顺序反转会把 runner 唤醒窗口暴露成竞态
+        // （P4 回归实测：runner 抢先把轮次置 FAILED，cancel 返回 FAILED）
+        var order = inOrder(registry, harness);
+        order.verify(registry).append(eq(running.getId()), eq("cancelled"), anyMap());
+        order.verify(harness).cancelTurn(running.getId());
     }
 
     @Test

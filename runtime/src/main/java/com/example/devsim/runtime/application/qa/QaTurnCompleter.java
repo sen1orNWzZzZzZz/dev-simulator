@@ -37,7 +37,7 @@ public class QaTurnCompleter {
             return turn;
         }
         turn.complete(result.assistantMessage(), snapshot.sha256(),
-                snapshot.fromCursor(), snapshot.toCursor(), QaPolicy.MAX_HINT_LEVEL,
+                snapshot.fromCursor(), snapshot.toCursor(), snapshot.effectiveLevel().yaml(),
                 modelProvider, model, result.finishReason(),
                 result.promptTokens(), result.completionTokens(), latencyMs);
         turns.save(turn);
@@ -53,6 +53,13 @@ public class QaTurnCompleter {
     public void failBestEffort(UUID turnId, String errorCode) {
         // 条件更新：与 cancel 并发时原子裁决，败者 0 行即 no-op（无乐观锁互踩）
         turns.markTerminalIfRunning(turnId, QaTurnEntity.STATUS_FAILED, errorCode, Instant.now());
+    }
+
+    /** 输出 guard 命中（ADR-002 P4）：FAILED(QA_POLICY_BLOCK) + 规则 ID 落 guard_rule。 */
+    @Transactional
+    public void failGuardBlocked(UUID turnId, String guardRule) {
+        turns.markGuardBlockedIfRunning(turnId, QaOutputGuard.ERROR_POLICY_BLOCK, guardRule,
+                Instant.now());
     }
 
     /** 取消回写（ADR-002 P3）：RUNNING→CANCELLED；已终态跳过并返回当前状态。 */

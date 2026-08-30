@@ -83,13 +83,18 @@ public class QaContextGatewayService {
             case TOOL_TASK_CONTEXT -> {
                 TaskReleaseEntity release = releases.findById(instance.getReleaseId()).orElseThrow();
                 TaskDefinition definition = catalog.loadDefinition(release);
+                QaContextReadService.PolicyContext policyContext =
+                        new QaContextReadService.PolicyContext(release.getDigest(), definition.assistance());
                 QaContextReadService.StepSelection selection =
                         readService.selectStep(instanceId, definition, stepInstances, null);
                 Map<String, Object> node = new LinkedHashMap<>();
                 node.put("task", readService.taskNode(instance, release, definition));
-                node.put("steps", readService.stepListNode(definition, stepInstances));
-                node.put("currentStep", selection.step() == null
-                        ? null : readService.stepNode(selection.step(), definition, selection.source()));
+                node.put("steps", readService.stepListNode(definition, stepInstances, policyContext));
+                node.put("currentStep", selection.step() == null ? null : readService.stepNode(
+                        selection.step(), definition, selection.source(),
+                        readService.policyFor(policyContext, definition.steps().stream()
+                                .filter(s -> s.id().equals(selection.step().getStepKey()))
+                                .findFirst().orElse(null), selection.step())));
                 node.put("nextStep", readService.nextStepNode(definition, stepInstances, selection.step()));
                 return node;
             }

@@ -220,7 +220,8 @@ class QaSessionIsolationTest {
 
         harness = new RecordingHarness(mapper);
         QaContextSnapshotBuilder builder = new QaContextSnapshotBuilder(
-                new QaContextReadService(steps, checkExecutions, activityEvents, mapper),
+                new QaContextReadService(steps, checkExecutions, activityEvents,
+                        new QaPolicyService("", false), mapper),
                 releases, new TaskCatalogService(releases, loader), mapper);
         QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
@@ -229,7 +230,8 @@ class QaSessionIsolationTest {
                 new QaTurnCommand(instances, steps, turns, sessionService,
                         new QaScopedTokenService(turns, sessions, java.time.Duration.ofMinutes(10))),
                 turnCompleter,
-                new QaTurnRunner(instances, sessions, builder, harness, registry, turnCompleter),
+                new QaTurnRunner(instances, sessions, builder, harness, registry, turnCompleter,
+                        new QaOutputGuard()),
                 registry, harness,
                 // same-thread executor：runner 同步跑完，保持隔离断言时序
                 new org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor() {

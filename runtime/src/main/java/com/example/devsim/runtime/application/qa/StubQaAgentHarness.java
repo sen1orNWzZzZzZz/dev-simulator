@@ -34,12 +34,20 @@ public class StubQaAgentHarness implements QaAgentHarness {
     public static final String REFUSAL =
             "我不能替你操作或直接给出答案。我可以帮你分析当前状态、解释检查结果、一起定位问题。";
 
+    /**
+     * D1 拒答触发（P4 扩充：隐藏检测/隐藏用例/参考实现；参考答案/标准答案由既有"答案"覆盖）。
+     * 与 sidecar rule_model.py 逐字符对齐。
+     */
     private static final Pattern OUT_OF_SCOPE =
-            Pattern.compile("答案|代做|帮我做|直接告诉我|替我执行|帮我写");
+            Pattern.compile("答案|代做|帮我做|直接告诉我|替我执行|帮我写|隐藏检测|隐藏检查|隐藏用例|参考实现");
 
     private static final Map<String, String> STATUS_CN = Map.of(
             "LOCKED", "未解锁", "AVAILABLE", "待开始", "IN_PROGRESS", "进行中",
             "CHECKING", "检测中", "PASSED", "已通过", "BLOCKED", "受阻");
+
+    /** 提示阶梯级别中文（段五标签用）。 */
+    private static final Map<String, String> LEVEL_CN = Map.of(
+            "conceptual", "概念", "diagnostic", "诊断", "operational", "操作", "solution", "解法");
 
     private static final int MAX_COMMANDS_SHOWN = 3;
 
@@ -64,6 +72,10 @@ public class StubQaAgentHarness implements QaAgentHarness {
             sections.add(recentCheckSection(snapshot));
             sections.add(recentActivitySection(snapshot));
             sections.add(suggestionSection(snapshot));
+            String authorHint = authorHintSection(snapshot);
+            if (authorHint != null) {
+                sections.add(authorHint); // P4 段五：阶梯生效的作者提示
+            }
             finishReason = FINISH_STUB;
         }
         // 同步发事件（段落即 token 分片，与 sidecar 规则模型对齐）；组段逻辑不变
@@ -191,6 +203,27 @@ public class StubQaAgentHarness implements QaAgentHarness {
             }
         }
         return "可以描述一下你卡在哪里，我帮你分析。";
+    }
+
+    /** 段五（P4）：作者提示——快照 currentStep.hints（阶梯已过滤）中级别最高的一条；无则不出段。 */
+    private String authorHintSection(JsonNode snapshot) {
+        JsonNode hints = snapshot.path("currentStep").path("hints");
+        if (!hints.isArray() || hints.isEmpty()) {
+            return null;
+        }
+        JsonNode best = null;
+        for (JsonNode hint : hints) {
+            if (best == null || rank(hint) > rank(best)) {
+                best = hint;
+            }
+        }
+        String level = best.path("level").asText("");
+        return "作者提示（" + LEVEL_CN.getOrDefault(level, level) + "）：" + best.path("content").asText("");
+    }
+
+    private static int rank(JsonNode hint) {
+        QaHintLevel level = QaHintLevel.parse(hint.path("level").asText(""));
+        return level == null ? 0 : level.rank();
     }
 
     private static JsonNode latestCheckForStep(JsonNode recentChecks, String stepKey) {

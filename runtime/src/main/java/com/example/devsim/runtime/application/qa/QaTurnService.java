@@ -131,13 +131,16 @@ public class QaTurnService {
                         .map(s -> s.getId().equals(t.getQaSessionId())).orElse(false))
                 .orElseThrow(() -> ApiException.notFound("QA_TURN_NOT_FOUND", "Turn not found: " + turnId));
         if (QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+            // 先落终态（事件流 cancelled + DB CAS），再断 harness 连接——顺序反过来
+            // 会留出竞态窗口：runner 被关流唤醒时轮次仍 RUNNING，被误判为"无终态
+            // 协议违约"抢着置 FAILED（P4 回归实测：cancel 返回 FAILED/QA_HARNESS_ERROR）
+            registry.append(turnId, "cancelled", Map.of());
+            turn = turnCompleter.cancel(turnId);
             try {
                 harness.cancelTurn(turnId);
             } catch (RuntimeException e) {
                 log.warn("harness cancelTurn failed for {}: {}", turnId, e.getMessage());
             }
-            registry.append(turnId, "cancelled", Map.of());
-            turn = turnCompleter.cancel(turnId);
         }
         return Map.of("turnId", turnId.toString(), "status", turn.getStatus());
     }

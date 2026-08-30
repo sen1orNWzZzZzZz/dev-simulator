@@ -203,6 +203,7 @@
               "properties": {
                 "strategy": { "enum": ["progressive-hints", "direct"] },
                 "mayExecuteCommands": { "type": "boolean", "default": false },
+                "maxHintLevel": { "enum": ["conceptual", "diagnostic", "operational", "solution"] },
                 "revealAnswerAfterAttempts": { "type": "integer", "minimum": 1 }
               }
             }

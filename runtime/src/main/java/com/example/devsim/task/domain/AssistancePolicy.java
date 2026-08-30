@@ -25,7 +25,8 @@ public record AssistancePolicy(AgentPolicy agent) {
         }
 
         @JsonIgnoreProperties(ignoreUnknown = false)
-        public record Behavior(String strategy, Boolean mayExecuteCommands, Integer revealAnswerAfterAttempts) {
+        public record Behavior(String strategy, Boolean mayExecuteCommands, String maxHintLevel,
+                               Integer revealAnswerAfterAttempts) {
         }
     }
 }

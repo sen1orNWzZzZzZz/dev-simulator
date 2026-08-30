@@ -46,6 +46,11 @@ devsim:
       core-size: ${DEVSIM_QA_EXECUTOR_CORE:2}
       max-size: ${DEVSIM_QA_EXECUTOR_MAX:4}
       queue-capacity: ${DEVSIM_QA_EXECUTOR_QUEUE:32}
+    # ADR-002 P4 策略闭环：提示阶梯平台封顶（默认 diagnostic）；课程白名单按 release
+    # digest 提升 operational；solution 另需平台开关 + 作者阈值达标 + 作者显式内容（三重门）
+    policy:
+      operational-allowlist: ${DEVSIM_QA_POLICY_OPERATIONAL_ALLOWLIST:}
+      solution-enabled: ${DEVSIM_QA_POLICY_SOLUTION_ENABLED:false}
   # 允许导入任务包的主机目录根（逗号分隔；空=不限制，仅开发用）
   task-package-roots: ${DEVSIM_TASK_PACKAGE_ROOTS:}
 

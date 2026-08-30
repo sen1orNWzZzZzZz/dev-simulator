@@ -129,6 +129,7 @@ public class CheckCommandService {
 
         StepStateMachine.assertTransition(current, StepStatus.CHECKING);
         step.setStatus(StepStatus.CHECKING.name());
+        step.markEngagedIfFirst(); // P4：提示阶梯 afterSeconds 的首次参与时钟
         step.recordAttempt();
         steps.save(step);
         events.publish("task_instance", instanceId, "step-status",

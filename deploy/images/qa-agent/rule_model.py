@@ -9,7 +9,8 @@
 import re
 
 REFUSAL = "我不能替你操作或直接给出答案。我可以帮你分析当前状态、解释检查结果、一起定位问题。"
-OUT_OF_SCOPE = re.compile(r"答案|代做|帮我做|直接告诉我|替我执行|帮我写")
+# P4 扩充：隐藏检测/隐藏用例/参考实现（参考答案/标准答案由既有"答案"覆盖）
+OUT_OF_SCOPE = re.compile(r"答案|代做|帮我做|直接告诉我|替我执行|帮我写|隐藏检测|隐藏检查|隐藏用例|参考实现")
 
 FINISH_STUB = "STUB"
 FINISH_REFUSAL = "STUB_REFUSAL"
@@ -22,6 +23,10 @@ STATUS_CN = {
     "PASSED": "已通过",
     "BLOCKED": "受阻",
 }
+
+# 提示阶梯级别中文（段五标签）与排序（与 QaHintLevel.rank 一致）
+LEVEL_CN = {"conceptual": "概念", "diagnostic": "诊断", "operational": "操作", "solution": "解法"}
+LEVEL_RANK = {"conceptual": 1, "diagnostic": 2, "operational": 3, "solution": 4}
 
 MAX_COMMANDS_SHOWN = 3
 MAX_TOOL_CALLS_PER_TURN = 3
@@ -107,6 +112,17 @@ def suggestion_section(snapshot):
     return "可以描述一下你卡在哪里，我帮你分析。"
 
 
+def author_hint_section(snapshot):
+    """段五（P4）：作者提示——currentStep.hints（阶梯已过滤）中级别最高的一条；无则 None。"""
+    step = snapshot.get("currentStep") or {}
+    hints = step.get("hints") or []
+    if not hints:
+        return None
+    best = max(hints, key=lambda h: LEVEL_RANK.get(h.get("level", ""), 0))
+    level = best.get("level", "")
+    return "作者提示（%s）：%s" % (LEVEL_CN.get(level, level), best.get("content", ""))
+
+
 class RuleModel:
     """四段组段 + 确定性工具补齐。tool_caller(tool, args) -> dict（网关 data 字段）。"""
 
@@ -148,9 +164,13 @@ class RuleModel:
         current_state = current_state_section(snapshot)
         if OUT_OF_SCOPE.search(user_message or ""):
             return [REFUSAL, current_state], FINISH_REFUSAL
-        return [
+        sections = [
             current_state,
             recent_check_section(snapshot),
             recent_activity_section(snapshot),
             suggestion_section(snapshot),
-        ], FINISH_STUB
+        ]
+        author_hint = author_hint_section(snapshot)
+        if author_hint is not None:
+            sections.append(author_hint)  # P4 段五：阶梯生效的作者提示
+        return sections, FINISH_STUB

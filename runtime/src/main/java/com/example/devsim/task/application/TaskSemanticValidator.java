@@ -4,6 +4,7 @@ import com.example.devsim.checker.domain.CheckerRegistry;
 import com.example.devsim.checker.domain.ConditionEvaluator;
 import com.example.devsim.shared.error.ValidationIssue;
 import com.example.devsim.shared.time.SimpleDuration;
+import com.example.devsim.task.domain.AssistancePolicy;
 import com.example.devsim.task.domain.CheckDefinition;
 import com.example.devsim.task.domain.StepDefinition;
 import com.example.devsim.task.domain.TaskDefinition;
@@ -39,7 +40,43 @@ public class TaskSemanticValidator {
         checkDependencies(stepsById, issues);
         checkRequiredSteps(task, stepsById, issues);
         validateChecks(task, issues);
+        validateAgentBehavior(task, issues);
         return issues;
+    }
+
+    /**
+     * ADR-002 P4 YAML 收紧（RFC §1/§4.3/§11）：作者可配置答疑深度，不能扩大平台权限。
+     * mayExecuteCommands 首期强制 false；direct 策略必须平台开关（P4 不提供 → 拒绝导入）；
+     * solution 级 hint 必须配 revealAnswerAfterAttempts 阈值（否则永远锁死，属作者笔误）。
+     */
+    private void validateAgentBehavior(TaskDefinition task, List<ValidationIssue> issues) {
+        if (task.assistance() == null || task.assistance().agent() == null) {
+            return;
+        }
+        AssistancePolicy.AgentPolicy.Behavior behavior = task.assistance().agent().behavior();
+        if (behavior == null) {
+            return;
+        }
+        String base = "assistance.agent.behavior";
+        if (Boolean.TRUE.equals(behavior.mayExecuteCommands())) {
+            issues.add(ValidationIssue.semantic("TASK_DEF_AGENT_EXECUTION_FORBIDDEN",
+                    base + ".mayExecuteCommands",
+                    "mayExecuteCommands must be false — the platform never grants execution tools (ADR-002 D1)"));
+        }
+        if ("direct".equals(behavior.strategy())) {
+            issues.add(ValidationIssue.semantic("TASK_DEF_STRATEGY_DIRECT_FORBIDDEN",
+                    base + ".strategy",
+                    "strategy 'direct' requires a platform-level course policy switch that does not exist yet — use progressive-hints"));
+        }
+        boolean hasSolutionHint = task.steps() != null && task.steps().stream()
+                .flatMap(s -> s.hints() == null ? java.util.stream.Stream.<StepDefinition.Hint>empty()
+                        : s.hints().stream())
+                .anyMatch(h -> "solution".equals(h.level()));
+        if (hasSolutionHint && behavior.revealAnswerAfterAttempts() == null) {
+            issues.add(ValidationIssue.semantic("TASK_DEF_SOLUTION_HINT_WITHOUT_THRESHOLD",
+                    base + ".revealAnswerAfterAttempts",
+                    "A solution-level hint is permanently locked without revealAnswerAfterAttempts — declare the attempt threshold"));
+        }
     }
 
     private Map<String, StepDefinition> indexSteps(TaskDefinition task, List<ValidationIssue> issues) {
