@@ -2,6 +2,8 @@ package com.example.devsim.runtime.application.qa;
 
 import com.example.devsim.runtime.infrastructure.QaSessionEntity;
 import com.example.devsim.runtime.infrastructure.QaSessionRepository;
+import com.example.devsim.runtime.infrastructure.QaTurnEntity;
+import com.example.devsim.runtime.infrastructure.QaTurnRepository;
 import com.example.devsim.runtime.infrastructure.TaskInstanceEntity;
 import com.example.devsim.runtime.infrastructure.TaskInstanceRepository;
 import com.example.devsim.shared.error.ApiException;
@@ -35,6 +37,7 @@ public class QaTurnRunner {
 
     private final TaskInstanceRepository instances;
     private final QaSessionRepository sessions;
+    private final QaTurnRepository turns;
     private final QaContextSnapshotBuilder snapshotBuilder;
     private final QaAgentHarness harness;
     private final QaTurnEventRegistry registry;
@@ -42,11 +45,12 @@ public class QaTurnRunner {
     private final QaOutputGuard outputGuard;
 
     public QaTurnRunner(TaskInstanceRepository instances, QaSessionRepository sessions,
-                        QaContextSnapshotBuilder snapshotBuilder, QaAgentHarness harness,
-                        QaTurnEventRegistry registry, QaTurnCompleter completer,
-                        QaOutputGuard outputGuard) {
+                        QaTurnRepository turns, QaContextSnapshotBuilder snapshotBuilder,
+                        QaAgentHarness harness, QaTurnEventRegistry registry,
+                        QaTurnCompleter completer, QaOutputGuard outputGuard) {
         this.instances = instances;
         this.sessions = sessions;
+        this.turns = turns;
         this.snapshotBuilder = snapshotBuilder;
         this.harness = harness;
         this.registry = registry;
@@ -61,41 +65,10 @@ public class QaTurnRunner {
             QaSessionEntity session = sessions.findById(qaSessionId).orElseThrow();
             QaContextSnapshotBuilder.BuiltSnapshot snapshot =
                     snapshotBuilder.build(instance, session, stepKey);
-            registry.append(turnId, "started", startedPayload(snapshot));
-
-            // 捕获终态结果的 tee：registry sink 负责事件流，这里拿结构化结果走 TX-B；
-            // 输出 guard 在 onCompleted 拦截（P4：泄漏内容不进事件流、不落库）
-            TerminalCapture capture = new TerminalCapture(registry.sinkFor(turnId), registry, turnId,
-                    outputGuard, snapshot.withheldHintContents());
-            long startedNanos = System.nanoTime();
-            harness.startTurn(new QaAgentHarness.QaTurnRequest(turnId, session.getHarnessSessionId(),
-                    snapshot.json(), message, scopedToken, gatewayBaseUrl(instance)), capture);
-            long latencyMs = (System.nanoTime() - startedNanos) / 1_000_000;
-
-            if (capture.guardRules != null) {
-                log.warn("QA turn {} blocked by output guard: {}", turnId, capture.guardRules);
-                completer.failGuardBlocked(turnId, capture.guardRules);
-            } else if (capture.result != null) {
-                completer.complete(turnId, snapshot, capture.result, latencyMs,
-                        harness.provider(), harness.model());
-            } else if (capture.failedCode != null) {
-                completer.failBestEffort(turnId, capture.failedCode);
-            } else if (capture.cancelled) {
-                completer.cancel(turnId);
-            } else {
-                // harness 返回但无终态事件——协议违约；但本地取消（cancelTurn 强关流）
-                // 也走这条路返回。取消端点已先落终态（缓冲终态后 append 被丢弃返回
-                // null），此时静默收尾，不再回写 FAILED 覆盖 CANCELLED
-                QaTurnEventRegistry.TurnEvent appended = registry.append(turnId, "failed",
-                        Map.of("errorCode", "QA_PROTOCOL_ERROR", "message", "no terminal event"));
-                if (appended == null) {
-                    log.debug("QA turn {} already terminal (local cancel), skip protocol-error failback",
-                            turnId);
-                } else {
-                    log.warn("harness returned without terminal event for turn {}", turnId);
-                    completer.failBestEffort(turnId, "QA_PROTOCOL_ERROR");
-                }
-            }
+            execute(turnId, snapshot, capture -> harness.startTurn(
+                    new QaAgentHarness.QaTurnRequest(turnId, session.getHarnessSessionId(),
+                            snapshot.json(), message, scopedToken, harness.gatewayBaseUrl()),
+                    capture));
         } catch (ApiException e) {
             log.warn("QA turn {} aborted ({}): {}", turnId, e.code(), e.getMessage());
             registry.append(turnId, "failed",
@@ -109,9 +82,80 @@ public class QaTurnRunner {
         }
     }
 
-    /** sidecar 视角的网关基址：http harness 用配置注入（容器网络），stub 用不到。 */
-    private String gatewayBaseUrl(TaskInstanceEntity instance) {
-        return harness instanceof HttpQaAgentHarness http ? http.gatewayBaseUrl() : "";
+    /**
+     * P5 启动恢复（QaTurnRecoveryService 调用）：重挂 sidecar 侧仍在跑的轮次。
+     * 快照在恢复时刻重建（qa_turn 只存 hash、scoped token 只存 hash，无法重放
+     * 原始请求——已知偏差写 ADR 注记）；sidecar 全量重放填充 token 事件。
+     */
+    public void resume(UUID turnId) {
+        try {
+            QaTurnEntity turn = turns.findById(turnId).orElse(null);
+            if (turn == null || !QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {
+                // 与 cancel/清扫并发：轮次已终态，静默退出
+                return;
+            }
+            QaSessionEntity session = sessions.findById(turn.getQaSessionId()).orElseThrow();
+            TaskInstanceEntity instance = instances.findById(session.getTaskInstanceId()).orElseThrow();
+            QaContextSnapshotBuilder.BuiltSnapshot snapshot =
+                    snapshotBuilder.build(instance, session, turn.getStepKey());
+            execute(turnId, snapshot, capture ->
+                    ((ResumableQaAgentHarness) harness).resumeTurn(turnId, capture));
+        } catch (ApiException e) {
+            log.warn("QA turn {} resume aborted ({}): {}", turnId, e.code(), e.getMessage());
+            registry.append(turnId, "failed",
+                    Map.of("errorCode", e.code(), "message", String.valueOf(e.getMessage())));
+            failQuietly(turnId, e.code());
+        } catch (RuntimeException e) {
+            log.warn("QA turn {} resume failed", turnId, e);
+            registry.append(turnId, "failed", Map.of("errorCode", "QA_HARNESS_ERROR",
+                    "message", "答疑暂时不可用，请稍后再试"));
+            failQuietly(turnId, "QA_HARNESS_ERROR");
+        }
+    }
+
+    /** 执行尾部（run/resume 共享）：started → harness（阻塞）→ 按终态事件走 TX-B。 */
+    private void execute(UUID turnId, QaContextSnapshotBuilder.BuiltSnapshot snapshot,
+                         HarnessStarter starter) {
+        registry.append(turnId, "started", startedPayload(snapshot));
+
+        // 捕获终态结果的 tee：registry sink 负责事件流，这里拿结构化结果走 TX-B；
+        // 输出 guard 在 onCompleted 拦截（P4：泄漏内容不进事件流、不落库）
+        TerminalCapture capture = new TerminalCapture(registry.sinkFor(turnId), registry, turnId,
+                outputGuard, snapshot.withheldHintContents());
+        long startedNanos = System.nanoTime();
+        QaAgentHarness.QaTurnHandle handle = starter.start(capture);
+        long latencyMs = (System.nanoTime() - startedNanos) / 1_000_000;
+
+        if (capture.guardRules != null) {
+            log.warn("QA turn {} blocked by output guard: {}", turnId, capture.guardRules);
+            completer.failGuardBlocked(turnId, capture.guardRules);
+        } else if (capture.result != null) {
+            completer.complete(turnId, snapshot, capture.result, latencyMs,
+                    handle.provider(), handle.model());
+        } else if (capture.failedCode != null) {
+            completer.failBestEffort(turnId, capture.failedCode);
+        } else if (capture.cancelled) {
+            completer.cancel(turnId);
+        } else {
+            // harness 返回但无终态事件——协议违约；但本地取消（cancelTurn 强关流）
+            // 也走这条路返回。取消端点已先落终态（缓冲终态后 append 被丢弃返回
+            // null），此时静默收尾，不再回写 FAILED 覆盖 CANCELLED
+            QaTurnEventRegistry.TurnEvent appended = registry.append(turnId, "failed",
+                    Map.of("errorCode", "QA_PROTOCOL_ERROR", "message", "no terminal event"));
+            if (appended == null) {
+                log.debug("QA turn {} already terminal (local cancel), skip protocol-error failback",
+                        turnId);
+            } else {
+                log.warn("harness returned without terminal event for turn {}", turnId);
+                completer.failBestEffort(turnId, "QA_PROTOCOL_ERROR");
+            }
+        }
+    }
+
+    /** startTurn（新轮次）或 resumeTurn（恢复重挂）的函数式抽象。 */
+    @FunctionalInterface
+    private interface HarnessStarter {
+        QaAgentHarness.QaTurnHandle start(QaEventSink sink);
     }
 
     private Map<String, Object> startedPayload(QaContextSnapshotBuilder.BuiltSnapshot snapshot) {

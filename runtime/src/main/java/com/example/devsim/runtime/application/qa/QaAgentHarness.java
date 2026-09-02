@@ -30,6 +30,11 @@ public interface QaAgentHarness {
 
     String model();
 
+    /** sidecar 回调 Context Gateway 用的 Runtime 基址（容器视角）；stub 等进程内实现返回空。 */
+    default String gatewayBaseUrl() {
+        return "";
+    }
+
     /**
      * @param harnessSessionId 会话的随机 UUID（Agent 侧唯一标识，不含 user/task 主键）
      * @param snapshotJson     QaContextSnapshot v1 的确定性 JSON（LinkedHashMap 逐层构建）
@@ -40,7 +45,11 @@ public interface QaAgentHarness {
                          String scopedToken, String gatewayBaseUrl) {
     }
 
-    record QaTurnHandle(UUID turnId) {
+    /**
+     * @param provider/model 本轮实际服务方（P5：熔断回退轮次落 stub 真实值，而非
+     *                      harness 静态标识——qa_turn.model_provider 的可审计性）
+     */
+    record QaTurnHandle(UUID turnId, String provider, String model) {
     }
 
     record QaTurnResult(String assistantMessage, String finishReason,

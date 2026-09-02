@@ -21,6 +21,10 @@ services:
   # 只读根fs + cap_drop ALL + no-new-privileges + 资源上限；端口只绑回环；
   # 不加入任何任务实例网络（compose 默认网络与 per-instance 网络天然隔离）；
   # 会话数据落独立命名卷（D9）；回调宿主 Runtime 走 host.docker.internal。
+  # P5 扩容方式（默认单 worker，不配即现状）：起多个 qa-agent 副本共享
+  # devsim-qa-sessions 卷，Runtime 侧 DEVSIM_QA_HARNESS_WORKERS 配逗号分隔
+  # 的 worker 地址列表——一致性哈希按 harnessSessionId 亲和路由，worker 故障
+  # 迁移顺环下一健康副本（会话经共享卷 JSONL 回放恢复，不复制内存对象）。
   qa-agent:
     build: ./images/qa-agent
     image: devsim-qa-agent:local
@@ -42,6 +46,8 @@ services:
       - devsim-qa-sessions:/var/lib/qa-agent
     environment:
       QA_AGENT_TOKEN_DELAY_MS: ${QA_AGENT_TOKEN_DELAY_MS:-0}
+      # P5：终态轮次内存保留秒数（默认 1800；须大于 Runtime 终态缓冲 10min）
+      QA_AGENT_TURN_RETENTION_S: ${QA_AGENT_TURN_RETENTION_S:-1800}
     restart: unless-stopped
 
 volumes:

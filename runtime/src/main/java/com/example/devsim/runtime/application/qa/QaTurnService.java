@@ -43,12 +43,13 @@ public class QaTurnService {
     private final QaTurnEventRegistry registry;
     private final QaAgentHarness harness;
     private final ThreadPoolTaskExecutor executor;
+    private final QaRateLimiter rateLimiter;
 
     public QaTurnService(TaskInstanceRepository instances, QaTurnRepository turns,
                          QaSessionService sessionService, QaTurnCommand turnCommand,
                          QaTurnCompleter turnCompleter, QaTurnRunner runner,
                          QaTurnEventRegistry registry, QaAgentHarness harness,
-                         ThreadPoolTaskExecutor qaTurnExecutor) {
+                         ThreadPoolTaskExecutor qaTurnExecutor, QaRateLimiter rateLimiter) {
         this.instances = instances;
         this.turns = turns;
         this.sessionService = sessionService;
@@ -58,11 +59,15 @@ public class QaTurnService {
         this.registry = registry;
         this.harness = harness;
         this.executor = qaTurnExecutor;
+        this.rateLimiter = rateLimiter;
     }
 
     /** 提问：新建轮次 202；终态重放 200；RUNNING 重放 202 重挂。 */
     public AskOutcome ask(UUID instanceId, String userId, String commandId,
                           String stepKey, String message) {
+        // P5 限流：TX-A 前预检（429 不进事务）；仅新轮次受理后计数
+        rateLimiter.checkUser(userId);
+        rateLimiter.checkSession(instanceId);
         QaTurnCommand.BeginOutcome begin = turnCommand.begin(instanceId, userId, commandId, stepKey, message);
         QaTurnEntity turn = begin.turn();
         if (begin.replayed()) {
@@ -71,6 +76,7 @@ public class QaTurnService {
             }
             return AskOutcome.replay(toView(turn));
         }
+        rateLimiter.record(userId, instanceId);
 
         registry.createTurn(turn.getId());
         try {
@@ -96,8 +102,10 @@ public class QaTurnService {
         if (buffer != null) {
             return registry.attach(turnId, lastEventId);
         }
-        // 缓冲已驱逐（终态超龄）或运行时重启：终态轮次从 DB 一次性回放；
-        // RUNNING 但无缓冲 = 执行线程已随重启消失 → 落 QA_TURN_LOST 并一次性 failed
+        // 缓冲已驱逐（终态超龄）或运行时重启：终态轮次从 DB 一次性回放。
+        // RUNNING 但无缓冲：P5 起启动恢复（QaTurnRecoveryService）已在 Web 就绪前
+        // 建好缓冲，走到这里仅剩 stub 模式/sidecar 已遗忘/恢复失败的漏网——
+        // 落 QA_TURN_LOST 并一次性 failed（终态兜底语义）
         SseEmitter emitter = new SseEmitter(QaTurnEventRegistry.EMITTER_TIMEOUT_MS);
         try {
             if (QaTurnEntity.STATUS_RUNNING.equals(turn.getStatus())) {

@@ -25,14 +25,15 @@ import java.util.UUID;
  * 并发 insert 会阻塞后重检通过，形同虚设）。
  *
  * 崩溃着陆态（有意为之）：本事务提交后若 JVM 崩溃，轮次停在 RUNNING；
- * P6 reaper 前的 interim 保护：下一次 begin 发现 RUNNING 超过
- * {@link #ORPHAN_THRESHOLD} 时先置 FAILED（QA_TURN_ORPHANED）再放行。
+ * P5 起由 QaTurnTimeoutSweeper（超时清扫）与 QaTurnRecoveryService（启动
+ * 恢复）正式兜底；此处保留 {@link #ORPHAN_THRESHOLD} 的 begin 时清理作
+ * UX 快路径（不必等清扫周期）。
  */
 @Service
 @Profile("!cli")
 public class QaTurnCommand {
 
-    /** 孤儿 RUNNING 轮次认定阈值（P6 reaper 正式兜底前的 interim 保护）。 */
+    /** 孤儿 RUNNING 轮次认定阈值（begin 时清理的 UX 快路径；正式兜底在 P5 清扫器）。 */
     static final Duration ORPHAN_THRESHOLD = Duration.ofMinutes(5);
 
     private final TaskInstanceRepository instances;
@@ -76,8 +77,10 @@ public class QaTurnCommand {
         turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING)
                 .ifPresent(active -> {
                     if (active.getCreatedAt().isBefore(Instant.now().minus(ORPHAN_THRESHOLD))) {
-                        active.fail("QA_TURN_ORPHANED");
-                        turns.save(active);
+                        // CAS 迁移（不用实体写）：与清扫器/runner 终态回写并发时
+                        // 避免乐观锁互踩（P3 确立的 markTerminalIfRunning 范式）
+                        turns.markTerminalIfRunning(active.getId(), QaTurnEntity.STATUS_FAILED,
+                                "QA_TURN_ORPHANED", Instant.now());
                     } else {
                         throw inProgress(session, active);
                     }

@@ -144,7 +144,8 @@ class QaTurnServiceTest {
             sink.onToken("这是回答");
             sink.onCompleted(new QaAgentHarness.QaTurnResult(
                     "这是回答", StubQaAgentHarness.FINISH_STUB, 0, 0));
-            return new QaAgentHarness.QaTurnHandle(inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId());
+            return new QaAgentHarness.QaTurnHandle(
+                    inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId(), "stub", "stub-v1");
         });
 
         QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
@@ -152,10 +153,10 @@ class QaTurnServiceTest {
                 new QaScopedTokenService(turns, sessions, Duration.ofMinutes(10)));
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
         registry = spy(new QaTurnEventRegistry(new ObjectMapper()));
-        QaTurnRunner runner = new QaTurnRunner(instances, sessions, snapshotBuilder, harness,
+        QaTurnRunner runner = new QaTurnRunner(instances, sessions, turns, snapshotBuilder, harness,
                 registry, turnCompleter, new QaOutputGuard());
         service = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
-                runner, registry, harness, sameThreadExecutor());
+                runner, registry, harness, sameThreadExecutor(), new QaRateLimiter(false, 10, 5));
     }
 
     @Test
@@ -238,6 +239,7 @@ class QaTurnServiceTest {
                 UUID.randomUUID(), session.getId(), "cmd-old", null, "残留", QaPolicy.VERSION);
         ReflectionTestUtils.setField(orphan, "createdAt",
                 Instant.now().minus(QaTurnCommand.ORPHAN_THRESHOLD).minus(Duration.ofMinutes(1)));
+        turnStore.put(orphan.getId(), orphan); // P5 起孤儿清理走 CAS（内存仿真按 id 查 turnStore）
         when(turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING))
                 .thenReturn(Optional.of(orphan));
 
@@ -282,7 +284,7 @@ class QaTurnServiceTest {
             sink.onCompleted(new QaAgentHarness.QaTurnResult(
                     "好，绝密解法内容 拿去", StubQaAgentHarness.FINISH_STUB, 0, 0));
             return new QaAgentHarness.QaTurnHandle(
-                    inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId());
+                    inv.getArgument(0, QaAgentHarness.QaTurnRequest.class).turnId(), "stub", "stub-v1");
         }).when(harness).startTurn(any(), any());
 
         var outcome = service.ask(instanceId, USER, "cmd-guard", null, "正常问题");
@@ -315,9 +317,9 @@ class QaTurnServiceTest {
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
         QaContextSnapshotBuilder snapshotBuilder = mock(QaContextSnapshotBuilder.class);
         QaTurnService busy = new QaTurnService(instances, turns, sessionService, turnCommand, turnCompleter,
-                new QaTurnRunner(instances, sessions, snapshotBuilder, harness, registry, turnCompleter,
-                        new QaOutputGuard()),
-                registry, harness, rejecting);
+                new QaTurnRunner(instances, sessions, turns, snapshotBuilder, harness, registry,
+                        turnCompleter, new QaOutputGuard()),
+                registry, harness, rejecting, new QaRateLimiter(false, 10, 5));
 
         assertThatThrownBy(() -> busy.ask(instanceId, USER, "cmd-busy", null, "挤不进去"))
                 .isInstanceOf(ApiException.class)

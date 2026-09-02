@@ -84,7 +84,7 @@ public class StubQaAgentHarness implements QaAgentHarness {
             sink.onToken(section);
         }
         sink.onCompleted(new QaTurnResult(String.join("\n", sections), finishReason, 0, 0));
-        return new QaTurnHandle(request.turnId());
+        return new QaTurnHandle(request.turnId(), PROVIDER, MODEL);
     }
 
     @Override

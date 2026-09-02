@@ -2,7 +2,8 @@
 
 覆盖：规则模型与 StubQaAgentHarness 逐字对齐（共享 fixture）、拒答正则、
 工具补齐策略（activity 空→get_recent_operations；无检查→get_check_evidence；≤3 次上限）、
-JSONL 会话存储、HTTP 层（202/SSE 事件序列/Last-Event-ID 重放/cancel）。
+JSONL 会话存储、HTTP 层（202/SSE 事件序列/Last-Event-ID 重放/cancel）、
+P5 可靠性（全终态落盘、load_all 恢复读路径、终态驱逐、session takeover、health 就绪字段）。
 """
 
 import json
@@ -201,6 +202,49 @@ class SessionStoreTest(unittest.TestCase):
         # 文件名白名单化（只留字母数字与 -）：../evil → evil.jsonl，无路径穿越
         self.assertEqual(session_store.session_files(), ["evil.jsonl"])
 
+    def test_load_all_recovers_turns_and_closed(self):
+        # P5 恢复读路径：旧版记录（无 status）按 completed 兼容；坏行跳过
+        session_store.append_turn("sess-a", {"turnId": "t1", "answer": "a"})
+        session_store.append_turn("sess-a", {"turnId": "t2", "status": "cancelled"})
+        session_store.close_session("sess-a")
+        session_store.append_turn("sess-b", {"turnId": "t3", "status": "completed"})
+        with open(os.path.join(self.tmp, "sess-b.jsonl"), "a", encoding="utf-8") as f:
+            f.write("{not json\n")
+        sessions = session_store.load_all()
+        self.assertEqual(sorted(sessions), ["sess-a", "sess-b"])
+        self.assertTrue(sessions["sess-a"]["closed"])
+        self.assertEqual([t["status"] for t in sessions["sess-a"]["turns"]],
+                         ["completed", "cancelled"])
+        self.assertEqual([t["turnId"] for t in sessions["sess-b"]["turns"]], ["t3"])
+        self.assertFalse(sessions["sess-b"]["closed"])
+
+    def test_load_session_missing_returns_empty_view(self):
+        view = session_store.load_session("no-such-session")
+        self.assertEqual(view, {"turns": [], "closed": False})
+
+
+class RegistryEvictionTest(unittest.TestCase):
+    """P5 终态驱逐：超龄终态清除，新终态与非终态保留（重挂依赖在跑轮次缓冲）。"""
+
+    def _state(self, turn_id):
+        return app.TurnState(turn_id, "sess-evict", {}, "m", "", "")
+
+    def test_terminal_aged_evicted_others_kept(self):
+        reg = app.TurnRegistry()
+        aged = self._state("t-aged")
+        aged.emit("completed", {})
+        aged.terminal_at = time.monotonic() - 2000  # 伪造超龄
+        fresh = self._state("t-fresh")
+        fresh.emit("completed", {})
+        running = self._state("t-running")
+        running.emit("started", {})
+        for s in (aged, fresh, running):
+            reg.create(s)
+        self.assertEqual(reg.evict_terminal(1800), 1)
+        self.assertIsNone(reg.get("t-aged"))
+        self.assertIsNotNone(reg.get("t-fresh"))
+        self.assertIsNotNone(reg.get("t-running"))
+
 
 class HttpApiTest(unittest.TestCase):
     """起真实 ThreadingHTTPServer（随机端口），走 urllib 断言协议形态。"""
@@ -225,10 +269,10 @@ class HttpApiTest(unittest.TestCase):
             headers={"Content-Type": "application/json"}, method="POST")
         return urllib.request.urlopen(req, timeout=5)
 
-    def _post_turn(self, turn_id="turn-1", message="怎么装 Redis？"):
+    def _post_turn(self, turn_id="turn-1", message="怎么装 Redis？", session=None):
         resp = self._post("/v1/turns", {
             "turnId": turn_id,
-            "harnessSessionId": "hsess-" + turn_id,
+            "harnessSessionId": session or ("hsess-" + turn_id),
             "snapshot": SNAPSHOT,
             "userMessage": message,
             "scopedToken": "",
@@ -305,11 +349,51 @@ class HttpApiTest(unittest.TestCase):
         health = json.loads(urllib.request.urlopen(
             "http://127.0.0.1:%d/health" % self.port, timeout=5).read())
         self.assertTrue(health["ok"])
+        # P5 就绪字段：存储可写/恢复会话数/在跑轮次
+        self.assertIn("storeWritable", health)
+        self.assertIn("restoredSessions", health)
+        self.assertIn("activeTurns", health)
         tools = json.loads(urllib.request.urlopen(
             "http://127.0.0.1:%d/v1/tools" % self.port, timeout=5).read())["tools"]
         self.assertEqual([t["name"] for t in tools], [
             "get_task_context", "get_recent_operations", "get_check_evidence"])
         self.assertTrue(all(t["readonly"] for t in tools))
+
+    def test_terminal_outcomes_all_journaled(self):
+        # P5：completed 与 cancelled 都落 JSONL（P3 只记 completed）
+        self._post_turn("turn-jour-1", session="hsess-journal")
+        self._read_sse_until_terminal("turn-jour-1")
+        view = session_store.load_session("hsess-journal")
+        self.assertEqual([t["status"] for t in view["turns"]], ["completed"])
+        self.assertTrue(view["turns"][0]["answer"])
+
+        old_delay = app.TOKEN_DELAY_MS
+        app.TOKEN_DELAY_MS = 150
+        try:
+            self._post_turn("turn-jour-2", session="hsess-journal")
+            time.sleep(0.2)
+            self._post("/v1/turns/turn-jour-2/cancel", {})
+            events = self._read_sse_until_terminal("turn-jour-2")
+            self.assertEqual(events[-1][1], "cancelled")
+        finally:
+            app.TOKEN_DELAY_MS = old_delay
+        view = session_store.load_session("hsess-journal")
+        self.assertEqual([t["status"] for t in view["turns"]], ["completed", "cancelled"])
+
+    def test_takeover_cancels_active_turn_of_same_session(self):
+        # P5：同 session 新轮次受理 → 旧轮次被取消（runtime 清扫后重提问的场景）
+        old_delay = app.TOKEN_DELAY_MS
+        app.TOKEN_DELAY_MS = 150
+        try:
+            self._post_turn("turn-take-1", session="hsess-takeover")
+            time.sleep(0.2)  # 旧轮次进入 token 循环
+            self._post_turn("turn-take-2", session="hsess-takeover")
+            events = self._read_sse_until_terminal("turn-take-1")
+            self.assertEqual(events[-1][1], "cancelled")
+            events2 = self._read_sse_until_terminal("turn-take-2")
+            self.assertEqual(events2[-1][1], "completed")
+        finally:
+            app.TOKEN_DELAY_MS = old_delay
 
 
 if __name__ == "__main__":

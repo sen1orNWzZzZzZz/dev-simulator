@@ -46,6 +46,18 @@ devsim:
       core-size: ${DEVSIM_QA_EXECUTOR_CORE:2}
       max-size: ${DEVSIM_QA_EXECUTOR_MAX:4}
       queue-capacity: ${DEVSIM_QA_EXECUTOR_QUEUE:32}
+    # ADR-002 P5 可靠性：限流（单副本内存滑动窗口；多副本需外置存储——M4）；
+    # 熔断（连败开断 → 退回 stub 静态 hints）；清扫（超龄 RUNNING 兜底）；
+    # worker 池（一致性哈希亲和路由，空=单 worker 退化 harness-url）
+    rate-limit:
+      enabled: ${DEVSIM_QA_RATE_LIMIT_ENABLED:true}
+      user-per-minute: ${DEVSIM_QA_RATE_LIMIT_USER:10}
+      session-per-minute: ${DEVSIM_QA_RATE_LIMIT_SESSION:5}
+    breaker:
+      failure-threshold: ${DEVSIM_QA_BREAKER_FAILURES:3}
+      cooldown-ms: ${DEVSIM_QA_BREAKER_COOLDOWN_MS:60000}
+    sweep-interval-ms: ${DEVSIM_QA_SWEEP_INTERVAL_MS:30000}
+    harness-workers: ${DEVSIM_QA_HARNESS_WORKERS:}
     # ADR-002 P4 策略闭环：提示阶梯平台封顶（默认 diagnostic）；课程白名单按 release
     # digest 提升 operational；solution 另需平台开关 + 作者阈值达标 + 作者显式内容（三重门）
     policy:

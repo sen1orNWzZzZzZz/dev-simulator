@@ -1,6 +1,6 @@
 # ADR-002：沙箱答疑 Agent 与多任务 Session 隔离（P0 决策冻结）
 
-- 状态：**Accepted（2026-08-29 用户批准推进；P1–P4 已落地）**
+- 状态：**Accepted（2026-08-29 用户批准推进；P1–P5 已落地）**
 - 日期：2026-08-24
 - 基线：`main@af1c6cc`
 - 关联 RFC：`docs/Dev-Simulator-沙箱答疑Agent与多任务Session隔离设计.docx`（本 ADR 将其冻结为可执行决策）
@@ -61,6 +61,16 @@
 
 ### D7 故障语义与降级
 Agent 超时/模型不可用/Harness 损坏/采集缺失/输出策略命中 → 按 RFC §17 表降级（静态 hints 兜底）；Agent 不得成为任务开始、检查、完成、回收的同步依赖；Runtime 启动时 Agent 健康检查失败只隐藏答疑入口并报警。
+
+> **P5 实施注记（2026-09-01，可靠性落地裁定；对应 §7 退出标准"P5：worker 重启可恢复"）**：
+> 1. **回放恢复兑现 P3 注记 8**：QA_TURN_LOST 从 interim 语义收敛为终态兜底——仅 stub 模式 / sidecar 已遗忘（events 404）/ sidecar 不可达时出现。http 模式下 Runtime 崩溃重启由 `QaTurnRecoveryService`（ApplicationRunner，先于 Web 就绪同步建齐事件缓冲，压缩 LOST 误判窗口）扫 RUNNING 轮次 → `ResumableQaAgentHarness.resumeTurn` 重挂 sidecar 已有轮次流（Last-Event-ID=0 全量回放，不重发 POST——scoped token 只存 hash 无法重放受理体）；sidecar 轮次内存缓冲保留完整事件序列且非终态永不驱逐，恢复零协议改动。`QaTurnRunner.run/resume` 共享同一执行尾（终态捕获 + TX-B 路由），零逻辑分叉；`QaTurnHandle` 扩展为 `(turnId, provider, model)`，TX-B 以 handle 值落库。
+> 2. **恢复时刻快照重建的已知偏差（不改库）**：qa_turn 只存 snapshot hash，resume 按恢复时刻重建快照——context_snapshot_hash / cursor 区间反映恢复时刻而非发起时刻；tool-summary 是 Runtime 本地事件不在 sidecar 回放中，重挂后 seq 可能与原流错位（客户端整流重放、不逐条续传，无实际影响）。scoped token 过期后恢复轮次的工具调用 401 → rule_model 静默降级（既有行为）。
+> 3. **QA reaper 从 P6 提前到 P5**（`QaTurnTimeoutSweeper`，`devsim.qa.sweep-interval-ms` 周期扫超龄 RUNNING）：跳过有活事件缓冲的轮次（活缓冲 = runner 线程/恢复正在跑，误杀代价大于漏杀；runner 横死但缓冲残留的活口由 sidecar 自身 turn 超时兜底）；命中即 failed{QA_TURN_TIMEOUT} + CAS 落 FAILED + best-effort 透传 cancel。P2 注记 4 的 begin 时 5min 孤儿清理保留为 UX 快路径，并统一改为 `markTerminalIfRunning` CAS（消除与 sweeper 的实体写乐观锁互踩）。
+> 4. **运行时熔断 + 静态 hints 降级（D7 兜底落地）**：`ResilientQaAgentHarness`（@Primary + http 条件）包装 HttpQaAgentHarness 主路 + StubQaAgentHarness 兜底。只统计 startTurn 路径连接类失败（QA_UNAVAILABLE / QA_HARNESS_DISCONNECTED / QA_HARNESS_ERROR），**每个轮次至多计一次**（postTurn 受理失败与 consumeEvents 断流会对同一逻辑失败各报一次，FailureCountingSink 去重；受理失败后不再无谓重连消费），**health() 不计数**（前端轮询会抖动熔断器）；`devsim.qa.breaker.failure-threshold:3` 连败开断 → 新轮次走 stub 静态 hints，`cooldown-ms:60000` 后半开单轮真实试探，成功即闭合。mid-turn 断流不重路由（维持 FAILED 语义）。降级轮次 handle.provider=stub → `qa_turn.model_provider` 落 stub 真实值可审计；开断期 health() 返回 available=true + degraded 文案，前端零改动。
+> 5. **限流（`QaRateLimiter`）**：60s 滑动窗口内存实现，per-user（10/min）+ per-session（5/min）双维度；begin 前 check、非重放受理后才 record（幂等重放不计数）；超限 429 QA_RATE_LIMITED + details.retryAfterSeconds；@Scheduled 5min 空闲键驱逐。**单副本语义**——多副本需外置存储（M4）；qa-turn executor 队列 32 即 RFC §14.1"共享 Runtime 被耗尽"项的全局公平队列承载。
+> 6. **Worker 池机制（默认单 worker 部署；D9 既定方向落地）**：`QaWorkerRouter` 128 虚拟节点一致性哈希环按 harnessSessionId 亲和路由；worker 连败 3 次入不健康集合，新轮次迁移顺环下一健康 worker（会话经共享卷 JSONL 回放恢复，不复制内存对象），health 探测成功即复活（路由跳过不健康 worker，探测是唯一复活通道）；cancel 无映射时广播全部 worker（幂等，404 无害）。`devsim.qa.harness-workers` 逗号分隔，空 = 退化单 worker 零路由开销。sidecar 侧会话互斥用 **takeover**（受理新轮次前取消同 harnessSessionId 非终态旧轮次）而非 409——Runtime 是串行化权威，sidecar 只对齐不裁决（清扫器 CAS 置 FAILED 后慢轮次仍存活时，新轮次若被 409 则必死）。多副本部署 e2e 留 M4。
+> 7. **sidecar 持久化收敛**：全终态 journal（completed/cancelled/failed 均落 JSONL，先于终态事件发出；旧记录无 status 视为 completed 兼容；坏行跳过容错）；启动 load_all 恢复会话视图（rule-v1 无状态，恢复数据不参与回答，供健康观测与跨重启历史）；/health 增强 `{storeWritable, restoredSessions, activeTurns}`（storeWritable 启动探针缓存）；终态轮次内存驱逐 `QA_AGENT_TURN_RETENTION_S=1800`（> Runtime 终态缓冲 10min），非终态永不驱逐（Runtime 重启重挂依赖活缓冲）。**已知限制**：Runtime 停机超过 retention 后，sidecar 已驱逐的成功轮次恢复时报 QA_TURN_LOST。
+> 8. **验收素材**：`scripts/e2e-p5-reliability.sh` 七步全绿（http 模式，自管 runtime 18092 端口：崩溃强杀→启动恢复续跑 COMPLETED / sidecar 同卷重启 restoredSessions≥1 + JSONL 历史完整 / 429+retryAfterSeconds / 3 连败开断走 stub + cooldown 半开恢复 / 孤儿 RUNNING 清扫 QA_TURN_TIMEOUT）。回归：232 Java 单测、25 sidecar python 单测、e2e-p3-harness(http)/e2e-p4-policy(stub)/e2e-p2-qa/auth-smoke/ws-auth-smoke/e2e-m1/e2e-m2/e2e-p1-activity/npm build 全绿。
 
 ### D8 持久化与审计
 `qa_session` / `qa_turn`（含 context_snapshot_hash、cursor 区间、policy_version、token 用量、finish_reason）/ `qa_tool_audit`（工具名、request_hash、resource_scope、decision）。审计**不保存模型隐藏推理**。数据分级：PUBLIC_TASK / STUDENT_PRIVATE / AUTHOR_PRIVATE（禁入模型）/ PLATFORM_SECRET（禁采集）。默认保留 30 天，支持按 session 精确删除。
