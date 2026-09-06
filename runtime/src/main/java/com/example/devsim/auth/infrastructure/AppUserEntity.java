@@ -28,6 +28,13 @@ public class AppUserEntity {
     @Column(name = "display_name")
     private String displayName;
 
+    /** ADR-003：邮箱/手机号平台全局唯一（§19-2），允许为空（管理员批量创建时后补）。 */
+    @Column
+    private String email;
+
+    @Column
+    private String phone;
+
     @Column(nullable = false)
     private boolean disabled;
 
@@ -53,5 +60,17 @@ public class AppUserEntity {
     public String getPasswordHash() { return passwordHash; }
     public String getRole() { return role; }
     public String getDisplayName() { return displayName; }
+    public String getEmail() { return email; }
+    public String getPhone() { return phone; }
     public boolean isDisabled() { return disabled; }
+
+    public void setEmail(String email) {
+        this.email = email;
+        this.updatedAt = Instant.now();
+    }
+
+    public void setPhone(String phone) {
+        this.phone = phone;
+        this.updatedAt = Instant.now();
+    }
 }
