@@ -43,11 +43,12 @@ public class SandboxCoordinator {
         this.objectMapper = objectMapper;
     }
 
-    /** Synchronous provision; callers run this off the request thread. */
-    public SandboxHandle provision(UUID taskInstanceId, ProvisionRequest request)
+    /** Synchronous provision; callers run this off the request thread.
+     *  tenantId 由调用方从 task_instance 行恢复（ADR-003 §18.4：异步路径不依赖线程上下文）。 */
+    public SandboxHandle provision(UUID taskInstanceId, UUID tenantId, ProvisionRequest request)
             throws SandboxProvider.SandboxProvisionException {
         SandboxInstanceEntity row = new SandboxInstanceEntity(
-                UUID.randomUUID(), taskInstanceId, provider.providerName(), "CREATING");
+                UUID.randomUUID(), tenantId, taskInstanceId, provider.providerName(), "CREATING");
         repository.save(row);
 
         try {

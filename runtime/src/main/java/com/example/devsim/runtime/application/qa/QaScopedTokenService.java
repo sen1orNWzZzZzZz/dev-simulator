@@ -60,7 +60,8 @@ public class QaScopedTokenService {
                 .filter(t -> t.getScopedTokenExpiresAt() == null
                         || t.getScopedTokenExpiresAt().isAfter(Instant.now()))
                 .flatMap(t -> sessions.findById(t.getQaSessionId())
-                        .map(s -> new QaScope(t.getId(), s.getId(), s.getTaskInstanceId())));
+                        .map(s -> new QaScope(t.getId(), s.getId(), s.getTaskInstanceId(),
+                                t.getTenantId())));
     }
 
     static String sha256(String plaintext) {
@@ -72,7 +73,7 @@ public class QaScopedTokenService {
         }
     }
 
-    /** token 解析出的授权范围：实例身份的唯一来源。 */
-    public record QaScope(UUID turnId, UUID qaSessionId, UUID taskInstanceId) {
+    /** token 解析出的授权范围：实例身份的唯一来源。tenantId 冗余自轮次行（ADR-003 审计写入用）。 */
+    public record QaScope(UUID turnId, UUID qaSessionId, UUID taskInstanceId, UUID tenantId) {
     }
 }

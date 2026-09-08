@@ -82,6 +82,7 @@ public class CheckCommandService {
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
+        com.example.devsim.runtime.application.TaskRuntimeService.assertTenantVisible(instance);
         if (!TaskInstanceStatus.RUNNING.name().equals(instance.getStatus())) {
             throw ApiException.conflict("Instance is not RUNNING", Map.of("currentStatus", instance.getStatus()));
         }
@@ -114,7 +115,8 @@ public class CheckCommandService {
         ValidationPlan plan = compiler.compile(stepDef.completion());
 
         CheckRunEntity run = new CheckRunEntity(
-                UUID.randomUUID(), instanceId, step.getId(), "MANUAL", "QUEUED", commandId);
+                UUID.randomUUID(), instance.getTenantId(), instanceId, step.getId(),
+                "MANUAL", "QUEUED", commandId);
         run.setPlanJson(planSnapshot(plan));
         CheckRunStateMachine.assertTransition(CheckRunStatus.QUEUED, CheckRunStatus.RUNNING);
         run.markRunning();
@@ -141,7 +143,8 @@ public class CheckCommandService {
             activityPayload.put("commandId", commandId);
         }
         activityPayload.put("checks", plan.checks().stream().map(p -> p.definition().id()).toList());
-        activity.record(instanceId, instance.getUserId(), stepKey, "check.requested",
+        activity.record(instance.getTenantId(), instanceId, instance.getUserId(), stepKey,
+                "check.requested",
                 ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM, activityPayload);
         return new BeginOutcome(run, plan, definition, false);
     }

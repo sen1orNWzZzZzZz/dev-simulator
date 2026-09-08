@@ -26,6 +26,10 @@ public class TaskActivityEventEntity {
     @Column(name = "cursor", insertable = false, updatable = false)
     private Long cursor;
 
+    /** ADR-003：冗余自父实例。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "task_instance_id", nullable = false)
     private UUID taskInstanceId;
 
@@ -62,10 +66,11 @@ public class TaskActivityEventEntity {
     protected TaskActivityEventEntity() {
     }
 
-    public TaskActivityEventEntity(UUID id, UUID taskInstanceId, String userId, String stepKey,
-                                   String eventType, String source, String trust, String eventId,
-                                   String payloadJson, Instant occurredAt) {
+    public TaskActivityEventEntity(UUID id, UUID tenantId, UUID taskInstanceId, String userId,
+                                   String stepKey, String eventType, String source, String trust,
+                                   String eventId, String payloadJson, Instant occurredAt) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskInstanceId = taskInstanceId;
         this.userId = userId;
         this.stepKey = stepKey;
@@ -79,6 +84,7 @@ public class TaskActivityEventEntity {
 
     public UUID getId() { return id; }
     public Long getCursor() { return cursor; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public String getUserId() { return userId; }
     public String getStepKey() { return stepKey; }

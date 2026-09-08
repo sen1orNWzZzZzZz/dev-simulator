@@ -18,6 +18,10 @@ public class TaskReleaseEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：与所属 definition 同租户。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "task_definition_id", nullable = false)
     private UUID taskDefinitionId;
 
@@ -47,9 +51,10 @@ public class TaskReleaseEntity {
     protected TaskReleaseEntity() {
     }
 
-    public TaskReleaseEntity(UUID id, UUID taskDefinitionId, String version, String apiVersion,
-                             String digest, String definitionJson) {
+    public TaskReleaseEntity(UUID id, UUID tenantId, UUID taskDefinitionId, String version,
+                             String apiVersion, String digest, String definitionJson) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskDefinitionId = taskDefinitionId;
         this.version = version;
         this.apiVersion = apiVersion;
@@ -58,6 +63,7 @@ public class TaskReleaseEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getTaskDefinitionId() { return taskDefinitionId; }
     public String getVersion() { return version; }
     public String getApiVersion() { return apiVersion; }

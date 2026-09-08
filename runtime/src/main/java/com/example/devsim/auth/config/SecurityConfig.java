@@ -38,6 +38,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http, TokenAuthFilter tokenAuthFilter,
                                            QaScopedTokenFilter qaScopedTokenFilter,
+                                           com.example.devsim.tenant.config.TenantResolutionFilter tenantResolutionFilter,
                                            ObjectMapper objectMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
@@ -49,6 +50,8 @@ public class SecurityConfig {
                         // 提交后抛 Access Denied（ADR-002 P3 实测）
                         .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
+                        // ADR-003：开放注册（§19-1）
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/tasks").permitAll()
                         // WS 握手鉴权在 AuthHandshakeInterceptor（浏览器 WS 无法设头）
                         .requestMatchers("/ws/**").permitAll()
@@ -58,6 +61,8 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .addFilterBefore(qaScopedTokenFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(tokenAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                // ADR-003：认证之后解析租户上下文（X-Tenant-Id + membership 校验）
+                .addFilterAfter(tenantResolutionFilter, TokenAuthFilter.class)
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint((req, res, ex) ->
                                 writeError(objectMapper, req, res, 401, "AUTH_REQUIRED", "Authentication required"))

@@ -31,6 +31,8 @@ import static org.mockito.Mockito.when;
  */
 class QaTurnRunnerResumeTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskInstanceRepository instances;
     private QaSessionRepository sessions;
     private QaTurnRepository turns;
@@ -57,11 +59,11 @@ class QaTurnRunnerResumeTest {
                 registry, completer, new QaOutputGuard());
 
         UUID instanceId = UUID.randomUUID();
-        turn = new QaTurnEntity(UUID.randomUUID(), UUID.randomUUID(), "cmd-r", "step-one",
+        turn = new QaTurnEntity(UUID.randomUUID(), TENANT, UUID.randomUUID(), "cmd-r", "step-one",
                 "问题", QaPolicy.VERSION);
-        session = new QaSessionEntity(turn.getQaSessionId(), "student-1", instanceId,
+        session = new QaSessionEntity(turn.getQaSessionId(), TENANT, "student-1", instanceId,
                 UUID.randomUUID(), "digest-1", UUID.randomUUID(), QaPolicy.VERSION);
-        TaskInstanceEntity instance = new TaskInstanceEntity(instanceId, "student-1",
+        TaskInstanceEntity instance = new TaskInstanceEntity(instanceId, TENANT, "student-1",
                 session.getTaskReleaseId(), "RUNNING", null);
         snapshot = new QaContextSnapshotBuilder.BuiltSnapshot("{}", "a".repeat(64), 0, 7, false, 3,
                 "step-one", "最近检查摘要", QaHintLevel.DIAGNOSTIC, List.of());

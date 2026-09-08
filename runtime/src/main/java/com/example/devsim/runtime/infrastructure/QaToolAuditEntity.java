@@ -20,6 +20,10 @@ public class QaToolAuditEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自 qa_turn。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "qa_turn_id", nullable = false)
     private UUID qaTurnId;
 
@@ -51,9 +55,10 @@ public class QaToolAuditEntity {
     protected QaToolAuditEntity() {
     }
 
-    public QaToolAuditEntity(UUID id, UUID qaTurnId, String tool, String requestHash,
+    public QaToolAuditEntity(UUID id, UUID tenantId, UUID qaTurnId, String tool, String requestHash,
                              String resourceScope, Integer resultSize, String decision, Long latencyMs) {
         this.id = id;
+        this.tenantId = tenantId;
         this.qaTurnId = qaTurnId;
         this.tool = tool;
         this.requestHash = requestHash;

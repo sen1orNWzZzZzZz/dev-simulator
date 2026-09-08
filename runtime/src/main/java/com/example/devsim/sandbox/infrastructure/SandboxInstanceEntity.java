@@ -18,6 +18,10 @@ public class SandboxInstanceEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自父实例。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "task_instance_id", nullable = false, unique = true)
     private UUID taskInstanceId;
 
@@ -48,14 +52,16 @@ public class SandboxInstanceEntity {
     protected SandboxInstanceEntity() {
     }
 
-    public SandboxInstanceEntity(UUID id, UUID taskInstanceId, String provider, String status) {
+    public SandboxInstanceEntity(UUID id, UUID tenantId, UUID taskInstanceId, String provider, String status) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskInstanceId = taskInstanceId;
         this.provider = provider;
         this.status = status;
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public String getProvider() { return provider; }
     public String getExternalRef() { return externalRef; }

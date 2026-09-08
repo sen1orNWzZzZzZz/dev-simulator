@@ -78,7 +78,7 @@ public class CheckResultPersister {
             CheckResult result = v.result();
             raw.add(result);
             CheckExecutionEntity row = new CheckExecutionEntity(
-                    UUID.randomUUID(), runId, instanceId, step.getId(),
+                    UUID.randomUUID(), run.getTenantId(), runId, instanceId, step.getId(),
                     v.checkId(), run.getTriggerType(), "RUNNING", run.getCommandId());
             finishRow(row, result);
             statuses.put(v.checkId(), result.status());
@@ -87,7 +87,7 @@ public class CheckResultPersister {
                     "stepId", stepKey, "checkId", v.checkId(),
                     "executionId", row.getId().toString(), "status", result.status().name()));
             // ADR-002 D5：检查结果进操作时间线（同 TX-B）；summary 截断后过脱敏管线
-            activity.record(instanceId, userId, stepKey, "check.completed",
+            activity.record(run.getTenantId(), instanceId, userId, stepKey, "check.completed",
                     ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
                     Map.of("checkId", v.checkId(), "status", result.status().name(),
                             "summary", result.summary() == null ? "" : abbreviate(result.summary(), 512)));
@@ -116,8 +116,8 @@ public class CheckResultPersister {
     /** 落单条执行 + 证据（finalChecks 复用，stepInstanceId/commandId 由 run 决定）。 */
     CheckExecutionEntity persistExecution(CheckRunEntity run, String checkId, CheckResult result) {
         CheckExecutionEntity row = new CheckExecutionEntity(
-                UUID.randomUUID(), run.getId(), run.getTaskInstanceId(), run.getStepInstanceId(),
-                checkId, run.getTriggerType(), "RUNNING", run.getCommandId());
+                UUID.randomUUID(), run.getTenantId(), run.getId(), run.getTaskInstanceId(),
+                run.getStepInstanceId(), checkId, run.getTriggerType(), "RUNNING", run.getCommandId());
         finishRow(row, result);
         return row;
     }
@@ -131,7 +131,7 @@ public class CheckResultPersister {
         // 插入顺序——必须先把 execution 刷进库，否则 evidence 的外键在 flush 时可能违例。
         executions.saveAndFlush(row);
         for (var ev : result.evidence()) {
-            evidence.save(new EvidenceEntity(UUID.randomUUID(), row.getId(), ev.kind(),
+            evidence.save(new EvidenceEntity(UUID.randomUUID(), row.getTenantId(), row.getId(), ev.kind(),
                     abbreviate(ev.summary(), 512), toJson(ev.payload()), ev.sensitivity().name(), ev.redacted()));
         }
     }

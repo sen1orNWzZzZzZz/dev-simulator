@@ -56,6 +56,7 @@ import static org.mockito.Mockito.when;
 class CheckEngineTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private TaskInstanceRepository instances;
     private StepInstanceRepository steps;
@@ -127,15 +128,15 @@ class CheckEngineTest {
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
-        step1 = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "AVAILABLE");
-        step2 = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-two", "LOCKED");
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
+        step1 = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "AVAILABLE");
+        step2 = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-two", "LOCKED");
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(loader.readTree(TWO_STEP_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
         when(instances.findById(instanceId)).thenAnswer(inv -> Optional.of(instance));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-one")).thenReturn(Optional.of(step1));
@@ -172,7 +173,9 @@ class CheckEngineTest {
         when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
 
         ObjectMapper mapper = new ObjectMapper();
-        TaskCatalogService catalog = new TaskCatalogService(releases, loader);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, loader, tenantService);
         ValidationPlanCompiler compiler = new ValidationPlanCompiler("120s");
         ValidationExecutor executor = new NativeCheckerExecutor(
                 new CheckerRegistry(List.of(new CommandExistsChecker())), new AssertionEngine());
@@ -254,7 +257,7 @@ class CheckEngineTest {
     void sameCommandIdWhileRunActiveConflicts() {
         // 活动 run（QUEUED/RUNNING）+ 同 commandId → 409（run 粒度并发守卫）
         CheckRunEntity active = new CheckRunEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "MANUAL", "RUNNING", "cmd-busy");
+                UUID.randomUUID(), TENANT, instanceId, step1.getId(), "MANUAL", "RUNNING", "cmd-busy");
         runStore.put(active.getId(), active);
 
         assertThatThrownBy(() -> engine.runStepChecks(instanceId, "step-one", "cmd-busy", USER))
@@ -309,8 +312,8 @@ class CheckEngineTest {
         CheckExecutionEntity row = finishedRow("cmd-owner");
         when(executions.findById(row.getId())).thenReturn(Optional.of(row));
         when(evidence.findByCheckExecutionId(row.getId())).thenReturn(List.of(
-                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "out", "{\"v\":1}", "PUBLIC", false),
-                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "secret", "{\"key\":1}",
+                new EvidenceEntity(UUID.randomUUID(), TENANT, row.getId(), "stdout", "out", "{\"v\":1}", "PUBLIC", false),
+                new EvidenceEntity(UUID.randomUUID(), TENANT, row.getId(), "stdout", "secret", "{\"key\":1}",
                         "INTERNAL", false)));
 
         var detail = engine.getExecution(row.getId(), USER, "STUDENT");
@@ -325,7 +328,7 @@ class CheckEngineTest {
         CheckExecutionEntity row = finishedRow("cmd-observer");
         when(executions.findById(row.getId())).thenReturn(Optional.of(row));
         when(evidence.findByCheckExecutionId(row.getId())).thenReturn(List.of(
-                new EvidenceEntity(UUID.randomUUID(), row.getId(), "stdout", "secret", "{\"key\":1}",
+                new EvidenceEntity(UUID.randomUUID(), TENANT, row.getId(), "stdout", "secret", "{\"key\":1}",
                         "INTERNAL", false)));
 
         var detail = engine.getExecution(row.getId(), "instructor-1", "INSTRUCTOR");
@@ -335,7 +338,7 @@ class CheckEngineTest {
 
     private CheckExecutionEntity finishedRow(String commandId) {
         CheckExecutionEntity row = new CheckExecutionEntity(
-                UUID.randomUUID(), UUID.randomUUID(), instanceId, step1.getId(), "c1",
+                UUID.randomUUID(), TENANT, UUID.randomUUID(), instanceId, step1.getId(), "c1",
                 "MANUAL", "PASSED", commandId);
         row.finish("PASSED", "done", null, "\"ok\"", null, 5);
         return row;

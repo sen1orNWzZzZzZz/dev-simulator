@@ -15,7 +15,12 @@ public class TaskDefinitionEntity {
     @Id
     private UUID id;
 
-    @Column(name = "task_key", nullable = false, unique = true)
+    /** ADR-003：所有者租户；平台公共任务归 platform 系统租户。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
+    /** 租户内唯一（uk: tenant_id + task_key）。 */
+    @Column(name = "task_key", nullable = false)
     private String taskKey;
 
     @Column(nullable = false)
@@ -41,14 +46,16 @@ public class TaskDefinitionEntity {
     protected TaskDefinitionEntity() {
     }
 
-    public TaskDefinitionEntity(UUID id, String taskKey, String title, String status) {
+    public TaskDefinitionEntity(UUID id, UUID tenantId, String taskKey, String title, String status) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskKey = taskKey;
         this.title = title;
         this.status = status;
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public String getTaskKey() { return taskKey; }
     public String getTitle() { return title; }
     public String getStatus() { return status; }

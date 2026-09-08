@@ -35,6 +35,8 @@ import static org.mockito.Mockito.when;
  */
 class QaContextGatewayTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskInstanceRepository instances;
     private QaContextReadService readService;
     private QaToolAuditRepository audit;
@@ -54,12 +56,12 @@ class QaContextGatewayTest {
         events = new QaTurnEventRegistry(new ObjectMapper());
 
         instanceId = UUID.randomUUID();
-        scope = new QaScopedTokenService.QaScope(UUID.randomUUID(), UUID.randomUUID(), instanceId);
+        scope = new QaScopedTokenService.QaScope(UUID.randomUUID(), UUID.randomUUID(), instanceId, TENANT);
         TaskInstanceEntity instance = new TaskInstanceEntity(
-                instanceId, "student-1", UUID.randomUUID(), "RUNNING", null);
+                instanceId, TENANT, "student-1", UUID.randomUUID(), "RUNNING", null);
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
         when(readService.stepsOf(instanceId)).thenReturn(
-                List.of(new StepInstanceEntity(UUID.randomUUID(), instanceId, "s1", "IN_PROGRESS")));
+                List.of(new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "s1", "IN_PROGRESS")));
         when(audit.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         gateway = new QaContextGatewayService(instances, releases, catalog, readService,

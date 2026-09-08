@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 class QaTurnTimeoutSweeperTest {
 
     private static final Duration TIMEOUT = Duration.ofMinutes(10);
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private QaTurnRepository turns;
     private QaTurnEventRegistry registry;
@@ -43,7 +44,7 @@ class QaTurnTimeoutSweeperTest {
 
     private QaTurnEntity staleRunning() {
         QaTurnEntity turn = new QaTurnEntity(
-                UUID.randomUUID(), UUID.randomUUID(), "cmd-1", null, "问题", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, UUID.randomUUID(), "cmd-1", null, "问题", QaPolicy.VERSION);
         ReflectionTestUtils.setField(turn, "createdAt", Instant.now().minus(TIMEOUT).minusSeconds(60));
         return turn;
     }

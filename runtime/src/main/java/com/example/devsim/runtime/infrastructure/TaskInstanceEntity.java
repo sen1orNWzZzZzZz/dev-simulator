@@ -16,6 +16,10 @@ public class TaskInstanceEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：归属租户（数据隔离边界，NOT NULL）。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "user_id", nullable = false)
     private String userId;
 
@@ -58,8 +62,10 @@ public class TaskInstanceEntity {
     protected TaskInstanceEntity() {
     }
 
-    public TaskInstanceEntity(UUID id, String userId, UUID releaseId, String status, String idempotencyKey) {
+    public TaskInstanceEntity(UUID id, UUID tenantId, String userId, UUID releaseId,
+                              String status, String idempotencyKey) {
         this.id = id;
+        this.tenantId = tenantId;
         this.userId = userId;
         this.releaseId = releaseId;
         this.status = status;
@@ -67,6 +73,7 @@ public class TaskInstanceEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public String getUserId() { return userId; }
     public UUID getReleaseId() { return releaseId; }
     public UUID getSandboxId() { return sandboxId; }

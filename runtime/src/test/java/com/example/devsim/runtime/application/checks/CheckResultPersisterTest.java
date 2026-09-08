@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
 /** CheckResultPersister（TX-B）：重载锁 run、落 execution+evidence、终态聚合、步骤推进。 */
 class CheckResultPersisterTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private CheckRunRepository runs;
     private CheckExecutionRepository executions;
     private EvidenceRepository evidence;
@@ -70,8 +72,8 @@ class CheckResultPersisterTest {
         EventPublisher events = mock(EventPublisher.class);
 
         instanceId = UUID.randomUUID();
-        step1 = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "CHECKING");
-        run = new CheckRunEntity(UUID.randomUUID(), instanceId, step1.getId(), "MANUAL", "QUEUED", "cmd-1");
+        step1 = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "CHECKING");
+        run = new CheckRunEntity(UUID.randomUUID(), TENANT, instanceId, step1.getId(), "MANUAL", "QUEUED", "cmd-1");
         run.markRunning();
 
         definition = new ObjectMapper().readerFor(TaskDefinition.class).readValue(

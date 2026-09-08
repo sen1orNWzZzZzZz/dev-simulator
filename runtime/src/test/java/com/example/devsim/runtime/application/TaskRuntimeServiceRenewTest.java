@@ -38,6 +38,7 @@ import static org.mockito.Mockito.when;
 class TaskRuntimeServiceRenewTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private TaskInstanceRepository instances;
     private SandboxCoordinator coordinator;
@@ -79,22 +80,25 @@ class TaskRuntimeServiceRenewTest {
 
         instanceId = UUID.randomUUID();
         releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(loader.readTree(ONE_STEP_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(steps.findByTaskInstanceId(instanceId)).thenReturn(List.of());
 
-        TaskCatalogService catalog = new TaskCatalogService(releases, loader);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, loader, tenantService);
         service = new TaskRuntimeService(instances, steps, executions, releases, catalog,
                 coordinator, events,
                 mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
+                tenantService,
                 mock(ApplicationEventPublisher.class),
                 60, 8, "5m", 3);
     }

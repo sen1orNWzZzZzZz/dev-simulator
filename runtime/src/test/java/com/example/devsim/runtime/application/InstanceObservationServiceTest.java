@@ -33,6 +33,8 @@ import static org.mockito.Mockito.when;
 /** 实例观察聚合测试：列表元数据、时间线/证据聚合、强杀审计事件。 */
 class InstanceObservationServiceTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskInstanceRepository instances;
     private SandboxCoordinator coordinator;
     private OutboxEventRepository outbox;
@@ -79,17 +81,19 @@ class InstanceObservationServiceTest {
 
         instanceId = UUID.randomUUID();
         releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, "student-1", releaseId, "RUNNING", null);
+        instance = new TaskInstanceEntity(instanceId, TENANT, "student-1", releaseId, "RUNNING", null);
 
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(new TaskYamlLoader().readTree(ONE_STEP_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(releases.findAllById(any())).thenReturn(List.of(release));
 
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
         service = new InstanceObservationService(instances, releases,
-                new TaskCatalogService(releases, new TaskYamlLoader()),
+                new TaskCatalogService(releases, new TaskYamlLoader(), tenantService),
                 coordinator, outbox, executions, evidence, runtime, events);
     }
 
@@ -97,7 +101,7 @@ class InstanceObservationServiceTest {
     void listMapsTaskMetadataAndSandboxStatus() {
         when(instances.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(instance));
         SandboxInstanceEntity sandbox = new SandboxInstanceEntity(
-                UUID.randomUUID(), instanceId, "docker-desktop", "READY");
+                UUID.randomUUID(), TENANT, instanceId, "docker-desktop", "READY");
         when(coordinator.statusOf(instanceId)).thenReturn(Optional.of(sandbox));
 
         var items = service.listInstances();
@@ -124,10 +128,10 @@ class InstanceObservationServiceTest {
                         new OutboxEventEntity(UUID.randomUUID(), "task_instance", instanceId,
                                 "lease-warning", "{\"remainingSeconds\":42}")));
         CheckExecutionEntity exec = new CheckExecutionEntity(
-                UUID.randomUUID(), null, instanceId, UUID.randomUUID(), "c1", "MANUAL", "PASSED", null);
+                UUID.randomUUID(), TENANT, null, instanceId, UUID.randomUUID(), "c1", "MANUAL", "PASSED", null);
         when(executions.findByTaskInstanceIdOrderByStartedAtDesc(instanceId)).thenReturn(List.of(exec));
         when(evidence.findByCheckExecutionId(exec.getId())).thenReturn(List.of(
-                new EvidenceEntity(UUID.randomUUID(), exec.getId(), "command-output",
+                new EvidenceEntity(UUID.randomUUID(), TENANT, exec.getId(), "command-output",
                         "/usr/bin/bash", "\"ok\"", "PUBLIC", false)));
 
         var detail = service.detail(instanceId);

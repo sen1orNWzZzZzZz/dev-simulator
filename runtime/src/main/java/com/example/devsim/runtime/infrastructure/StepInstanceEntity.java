@@ -15,6 +15,10 @@ public class StepInstanceEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自父实例（组合外键/审计/RLS 准备，设计文档 §9.1）。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "task_instance_id", nullable = false)
     private UUID taskInstanceId;
 
@@ -41,14 +45,16 @@ public class StepInstanceEntity {
     protected StepInstanceEntity() {
     }
 
-    public StepInstanceEntity(UUID id, UUID taskInstanceId, String stepKey, String status) {
+    public StepInstanceEntity(UUID id, UUID tenantId, UUID taskInstanceId, String stepKey, String status) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskInstanceId = taskInstanceId;
         this.stepKey = stepKey;
         this.status = status;
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public String getStepKey() { return stepKey; }
     public String getStatus() { return status; }

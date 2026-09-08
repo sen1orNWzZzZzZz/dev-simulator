@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 class CheckCommandServiceTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private TaskInstanceRepository instances;
     private StepInstanceRepository steps;
@@ -71,21 +72,23 @@ class CheckCommandServiceTest {
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
-        step1 = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "AVAILABLE");
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
+        step1 = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "AVAILABLE");
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(loader.readTree(ONE_STEP_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-one")).thenReturn(Optional.of(step1));
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(runs.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        TaskCatalogService catalog = new TaskCatalogService(releases, loader);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, loader, tenantService);
         service = new CheckCommandService(instances, steps, runs, releases, catalog,
                 new ValidationPlanCompiler("120s"), events,
                 mock(com.example.devsim.runtime.application.activity.ActivityRecorder.class),
@@ -95,7 +98,7 @@ class CheckCommandServiceTest {
     @Test
     void terminalRunWithSameCommandIdReplays() {
         CheckRunEntity done = new CheckRunEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "MANUAL", "QUEUED", "cmd-1");
+                UUID.randomUUID(), TENANT, instanceId, step1.getId(), "MANUAL", "QUEUED", "cmd-1");
         done.markRunning();
         done.finish("PASSED");
         when(runs.findByTaskInstanceIdAndCommandId(instanceId, "cmd-1")).thenReturn(Optional.of(done));
@@ -111,7 +114,7 @@ class CheckCommandServiceTest {
     @Test
     void activeRunWithSameCommandIdConflicts() {
         CheckRunEntity active = new CheckRunEntity(
-                UUID.randomUUID(), instanceId, step1.getId(), "MANUAL", "RUNNING", "cmd-1");
+                UUID.randomUUID(), TENANT, instanceId, step1.getId(), "MANUAL", "RUNNING", "cmd-1");
         when(runs.findByTaskInstanceIdAndCommandId(instanceId, "cmd-1")).thenReturn(Optional.of(active));
 
         assertThatThrownBy(() -> service.begin(instanceId, "step-one", "cmd-1", USER))

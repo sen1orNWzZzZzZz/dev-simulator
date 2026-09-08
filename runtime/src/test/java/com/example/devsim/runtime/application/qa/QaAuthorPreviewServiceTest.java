@@ -31,6 +31,8 @@ import static org.mockito.Mockito.when;
  */
 class QaAuthorPreviewServiceTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskReleaseRepository releases;
     private TaskCatalogService catalog;
     private QaAuthorPreviewService service;
@@ -45,7 +47,7 @@ class QaAuthorPreviewServiceTest {
         service = new QaAuthorPreviewService(releases, catalog, new QaPolicyService("", false));
 
         releaseId = UUID.randomUUID();
-        release = new TaskReleaseEntity(releaseId, UUID.randomUUID(), "1.0.0",
+        release = new TaskReleaseEntity(releaseId, TENANT, UUID.randomUUID(), "1.0.0",
                 "simulator.dev/v1alpha1", "digest-preview", "{}");
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(catalog.loadDefinition(any())).thenReturn(definition());

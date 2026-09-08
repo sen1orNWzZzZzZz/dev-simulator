@@ -6,6 +6,9 @@ web/dist/
 # Extracted doc text (regenerable from docs/*.docx)
 .extracted/
 
+# Local project handbooks and design notes
+docs/
+
 # IDE / OS
 .idea/
 .vscode/
@@ -16,3 +19,6 @@ Thumbs.db
 # Local runtime data
 *.log
 web/tsconfig.tsbuildinfo
+
+# Python bytecode (qa-agent sidecar)
+__pycache__/

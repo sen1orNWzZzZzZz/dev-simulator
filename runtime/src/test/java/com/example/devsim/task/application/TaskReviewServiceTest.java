@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
  */
 class TaskReviewServiceTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskReleaseRepository releases;
     private TaskDefinitionRepository definitions;
     private TaskReviewRepository reviews;
@@ -64,6 +66,18 @@ class TaskReviewServiceTest {
             """;
 
     @BeforeEach
+    void setTenantContext() {
+        com.example.devsim.tenant.application.TenantContext.set(new com.example.devsim.tenant.application.TenantContext(
+                null, "tester", "PLATFORM_ADMIN", TENANT, "personal-tester", "PERSONAL", null,
+                java.util.List.of(), java.util.Set.of(), java.util.Set.of()));
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void clearTenantContext() {
+        com.example.devsim.tenant.application.TenantContext.clear();
+    }
+
+    @BeforeEach
     void setUp() throws Exception {
         releases = mock(TaskReleaseRepository.class);
         definitions = mock(TaskDefinitionRepository.class);
@@ -74,9 +88,9 @@ class TaskReviewServiceTest {
         releaseId = UUID.randomUUID();
         definitionId = UUID.randomUUID();
         String definitionJson = new ObjectMapper().writeValueAsString(new TaskYamlLoader().readTree(REDIS_YAML));
-        release = new TaskReleaseEntity(releaseId, definitionId, "1.0.0", "simulator.dev/v1alpha1",
+        release = new TaskReleaseEntity(releaseId, TENANT, definitionId, "1.0.0", "simulator.dev/v1alpha1",
                 "digest-1", definitionJson);
-        definition = new TaskDefinitionEntity(definitionId, "redis-demo", "Redis Demo", "DRAFT");
+        definition = new TaskDefinitionEntity(definitionId, TENANT, "redis-demo", "Redis Demo", "DRAFT");
 
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(definitions.findById(definitionId)).thenReturn(Optional.of(definition));
@@ -87,8 +101,11 @@ class TaskReviewServiceTest {
         });
         when(reviews.findByReleaseIdOrderByCreatedAtAsc(releaseId)).thenAnswer(inv -> recorded);
 
-        TaskCatalogService catalog = new TaskCatalogService(releases, new TaskYamlLoader());
-        service = new TaskReviewService(releases, definitions, reviews, validator, catalog, new ObjectMapper());
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, new TaskYamlLoader(), tenantService);
+        service = new TaskReviewService(releases, definitions, reviews, validator, catalog, tenantService,
+                new ObjectMapper());
     }
 
     @Test

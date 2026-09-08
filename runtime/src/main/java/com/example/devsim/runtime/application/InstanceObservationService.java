@@ -60,7 +60,11 @@ public class InstanceObservationService {
     }
 
     public List<InstanceListItem> listInstances() {
-        List<TaskInstanceEntity> rows = instances.findAllByOrderByCreatedAtDesc();
+        // ADR-003：租户管理员/教师只看本租户实例；平台管理员保留跨租户全量（过渡，见 ADR-003 D5）
+        var ctx = com.example.devsim.tenant.application.TenantContext.current();
+        List<TaskInstanceEntity> rows = ctx != null && !ctx.isPlatformAdmin()
+                ? instances.findByTenantIdOrderByCreatedAtDesc(ctx.tenantId())
+                : instances.findAllByOrderByCreatedAtDesc();
         // 同一 release 只解析一次定义快照
         Map<UUID, TaskReleaseEntity> releaseCache = new HashMap<>();
         return rows.stream().map(row -> {

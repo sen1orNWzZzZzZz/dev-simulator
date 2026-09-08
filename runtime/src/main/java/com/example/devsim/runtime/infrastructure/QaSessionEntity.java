@@ -25,6 +25,10 @@ public class QaSessionEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自父实例。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "user_id", nullable = false)
     private String userId;
 
@@ -69,9 +73,11 @@ public class QaSessionEntity {
     protected QaSessionEntity() {
     }
 
-    public QaSessionEntity(UUID id, String userId, UUID taskInstanceId, UUID taskReleaseId,
-                           String taskReleaseDigest, UUID harnessSessionId, String agentPolicyVersion) {
+    public QaSessionEntity(UUID id, UUID tenantId, String userId, UUID taskInstanceId,
+                           UUID taskReleaseId, String taskReleaseDigest,
+                           UUID harnessSessionId, String agentPolicyVersion) {
         this.id = id;
+        this.tenantId = tenantId;
         this.userId = userId;
         this.taskInstanceId = taskInstanceId;
         this.taskReleaseId = taskReleaseId;
@@ -81,6 +87,7 @@ public class QaSessionEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public String getUserId() { return userId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public UUID getTaskReleaseId() { return taskReleaseId; }

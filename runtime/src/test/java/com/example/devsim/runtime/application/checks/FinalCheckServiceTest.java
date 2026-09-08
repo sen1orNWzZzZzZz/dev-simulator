@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 class FinalCheckServiceTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private CheckRunRepository runs;
     private ValidationExecutor executor;
@@ -77,13 +78,13 @@ class FinalCheckServiceTest {
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(loader.readTree(FINAL_CHECK_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
         when(instances.findById(instanceId)).thenAnswer(inv -> Optional.of(instance));
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
@@ -91,7 +92,9 @@ class FinalCheckServiceTest {
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
 
-        TaskCatalogService catalog = new TaskCatalogService(releases, loader);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, loader, tenantService);
         service = new FinalCheckService(instances, steps, runs, releases, catalog,
                 new ValidationPlanCompiler("120s"), executor, persister, completion,
                 coordinator, events,

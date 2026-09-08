@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { getToken } from '../api/client';
+import { getTenant, getToken } from '../api/client';
 import '@xterm/xterm/css/xterm.css';
 
 type ConnState = 'connecting' | 'connected' | 'reconnecting' | 'locked';
@@ -49,7 +49,9 @@ export function TerminalView({ instanceId, active }: { instanceId: string; activ
       setState(retryMs === 1000 ? 'connecting' : 'reconnecting');
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const token = getToken() ?? '';
-      ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${instanceId}?token=${encodeURIComponent(token)}`);
+      // ADR-003：WS 握手鉴权走 ?token=&tenant=（浏览器 WS 无法设头）
+      const tenant = getTenant() ? `&tenant=${encodeURIComponent(getTenant()!)}` : '';
+      ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${instanceId}?token=${encodeURIComponent(token)}${tenant}`);
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {

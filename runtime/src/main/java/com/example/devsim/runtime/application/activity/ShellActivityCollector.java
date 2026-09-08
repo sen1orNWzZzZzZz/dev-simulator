@@ -88,7 +88,8 @@ public class ShellActivityCollector {
                 return;
             }
         }
-        int ingested = recorder.ingestShellBatch(instance.getId(), instance.getUserId(), jsonl);
+        int ingested = recorder.ingestShellBatch(instance.getTenantId(), instance.getId(),
+                instance.getUserId(), jsonl);
         if (ingested > 0) {
             log.debug("Ingested {} shell activity events for instance {}", ingested, instance.getId());
         }

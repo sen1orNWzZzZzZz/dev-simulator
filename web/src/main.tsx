@@ -6,14 +6,17 @@ import { AuthProvider } from './hooks/useAuth';
 import { RequireRole } from './components/RequireRole';
 import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
+import { RegisterPage } from './pages/RegisterPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { LabPage } from './pages/LabPage';
+import { TenantMembersPage } from './pages/TenantMembersPage';
 import { MyTasksPage } from './pages/authoring/MyTasksPage';
 import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
 import { ReleaseReviewPage } from './pages/admin/ReleaseReviewPage';
 import { TaskVersionsPage } from './pages/admin/TaskVersionsPage';
 import { InstancesPage } from './pages/admin/InstancesPage';
 import { InstanceDetailPage } from './pages/admin/InstanceDetailPage';
+import { TenantsPage } from './pages/admin/TenantsPage';
 import './theme.css';
 
 const queryClient = new QueryClient({
@@ -27,9 +30,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
             <Route element={<RequireRole><AppLayout /></RequireRole>}>
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/lab/:instanceId" element={<LabPage />} />
+              <Route path="/tenant/members" element={<TenantMembersPage />} />
               <Route path="/authoring/tasks" element={
                 <RequireRole roles={['TASK_AUTHOR']}><MyTasksPage /></RequireRole>
               } />
@@ -47,6 +52,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               } />
               <Route path="/admin/instances/:instanceId" element={
                 <RequireRole roles={['INSTRUCTOR', 'PLATFORM_ADMIN']}><InstanceDetailPage /></RequireRole>
+              } />
+              <Route path="/admin/tenants" element={
+                <RequireRole roles={['PLATFORM_ADMIN']}><TenantsPage /></RequireRole>
               } />
             </Route>
             <Route path="*" element={<Navigate to="/catalog" replace />} />

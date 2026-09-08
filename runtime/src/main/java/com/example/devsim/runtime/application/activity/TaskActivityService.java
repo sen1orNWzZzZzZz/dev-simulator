@@ -51,13 +51,13 @@ public class TaskActivityService {
             throw ApiException.badRequest("ACTIVITY_EVENT_NOT_ALLOWED",
                     "eventType must be one of " + UI_EVENT_TYPES);
         }
-        loadOwned(instanceId, userId);
+        TaskInstanceEntity instance = loadOwned(instanceId, userId);
         if (stepKey != null
                 && steps.findByTaskInstanceIdAndStepKey(instanceId, stepKey).isEmpty()) {
             throw ApiException.badRequest("ACTIVITY_STEP_UNKNOWN",
                     "Step " + stepKey + " not in instance " + instanceId);
         }
-        recorder.recordUi(instanceId, userId, stepKey, eventType, eventId,
+        recorder.recordUi(instance.getTenantId(), instanceId, userId, stepKey, eventType, eventId,
                 payload == null ? Map.of() : payload);
     }
 
@@ -67,8 +67,12 @@ public class TaskActivityService {
         boolean observer = "INSTRUCTOR".equals(role) || "PLATFORM_ADMIN".equals(role);
         if (!observer) {
             loadOwned(instanceId, userId);
-        } else if (instances.findById(instanceId).isEmpty()) {
-            throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
+        } else {
+            TaskInstanceEntity instance = instances.findById(instanceId)
+                    .orElseThrow(() -> ApiException.notFound("TASK_STATE_NOT_FOUND",
+                            "Instance not found: " + instanceId));
+            // ADR-003：观察角色同样不得跨租户（平台管理员豁免）
+            com.example.devsim.runtime.application.TaskRuntimeService.assertTenantVisible(instance);
         }
         int capped = limit == null || limit <= 0 ? 50 : Math.min(limit, MAX_LIMIT);
         return events.findByTaskInstanceIdAndCursorGreaterThanOrderByCursorAsc(
@@ -86,6 +90,7 @@ public class TaskActivityService {
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
+        com.example.devsim.runtime.application.TaskRuntimeService.assertTenantVisible(instance);
         return instance;
     }
 

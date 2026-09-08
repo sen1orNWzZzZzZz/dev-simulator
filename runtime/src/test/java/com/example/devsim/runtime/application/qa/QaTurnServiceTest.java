@@ -48,6 +48,7 @@ import static org.mockito.Mockito.when;
 class QaTurnServiceTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private TaskInstanceRepository instances;
     private StepInstanceRepository steps;
@@ -91,10 +92,10 @@ class QaTurnServiceTest {
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
-        session = new QaSessionEntity(UUID.randomUUID(), USER, instanceId, releaseId,
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
+        session = new QaSessionEntity(UUID.randomUUID(), TENANT, USER, instanceId, releaseId,
                 "digest-1", UUID.randomUUID(), QaPolicy.VERSION);
-        StepInstanceEntity stepOne = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "IN_PROGRESS");
+        StepInstanceEntity stepOne = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "IN_PROGRESS");
 
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-one")).thenReturn(Optional.of(stepOne));
@@ -190,7 +191,7 @@ class QaTurnServiceTest {
     @Test
     void terminalSameCommandIdReplays200WithoutNewTurn() {
         QaTurnEntity done = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-1", "step-one", "原问题", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-1", "step-one", "原问题", QaPolicy.VERSION);
         done.complete("原回答", "h", 0L, 7L, "diagnostic", "stub", "stub-v1",
                 StubQaAgentHarness.FINISH_STUB, 0, 0, 5);
         when(turns.findByQaSessionIdAndCommandId(session.getId(), "cmd-1")).thenReturn(Optional.of(done));
@@ -208,7 +209,7 @@ class QaTurnServiceTest {
     @Test
     void runningSameCommandIdReattaches202WithSameStreamUrl() {
         QaTurnEntity running = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-1", "step-one", "进行中问题", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-1", "step-one", "进行中问题", QaPolicy.VERSION);
         when(turns.findByQaSessionIdAndCommandId(session.getId(), "cmd-1")).thenReturn(Optional.of(running));
 
         var outcome = service.ask(instanceId, USER, "cmd-1", "step-one", "怎么弄？");
@@ -224,7 +225,7 @@ class QaTurnServiceTest {
     @Test
     void freshRunningTurnConflicts409() {
         QaTurnEntity active = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-other", null, "进行中", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-other", null, "进行中", QaPolicy.VERSION);
         when(turns.findByQaSessionIdAndStatus(session.getId(), QaTurnEntity.STATUS_RUNNING))
                 .thenReturn(Optional.of(active));
 
@@ -236,7 +237,7 @@ class QaTurnServiceTest {
     @Test
     void orphanedRunningTurnIsFailedThenProceeds() {
         QaTurnEntity orphan = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-old", null, "残留", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-old", null, "残留", QaPolicy.VERSION);
         ReflectionTestUtils.setField(orphan, "createdAt",
                 Instant.now().minus(QaTurnCommand.ORPHAN_THRESHOLD).minus(Duration.ofMinutes(1)));
         turnStore.put(orphan.getId(), orphan); // P5 起孤儿清理走 CAS（内存仿真按 id 查 turnStore）
@@ -335,7 +336,7 @@ class QaTurnServiceTest {
     @Test
     void cancelRunningTurnMarksCancelledAndNotifiesHarness() {
         QaTurnEntity running = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-c", null, "会被取消", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-c", null, "会被取消", QaPolicy.VERSION);
         turnStore.put(running.getId(), running);
 
         var result = service.cancelTurn(instanceId, running.getId(), USER);
@@ -353,7 +354,7 @@ class QaTurnServiceTest {
     @Test
     void cancelTerminalTurnReturnsCurrentStatusWithoutHarnessCall() {
         QaTurnEntity done = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-d", null, "已完成", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-d", null, "已完成", QaPolicy.VERSION);
         done.complete("答", "h", 0L, 1L, "diagnostic", "stub", "stub-v1",
                 StubQaAgentHarness.FINISH_STUB, 0, 0, 5);
         turnStore.put(done.getId(), done);
@@ -368,7 +369,7 @@ class QaTurnServiceTest {
     void attachToRunningTurnWithoutBufferMarksTurnLost() {
         // 运行时重启后：RUNNING 行在，事件缓冲已消失 → QA_TURN_LOST
         QaTurnEntity running = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), "cmd-lost", null, "丢失的轮次", QaPolicy.VERSION);
+                UUID.randomUUID(), TENANT, session.getId(), "cmd-lost", null, "丢失的轮次", QaPolicy.VERSION);
         turnStore.put(running.getId(), running);
 
         service.attachEvents(instanceId, running.getId(), USER, 0);
@@ -399,19 +400,19 @@ class QaTurnServiceTest {
     @Test
     void sessionIsLazilyCreatedOnFirstQuestion() {
         TaskReleaseEntity release = new TaskReleaseEntity(
-                instance.getReleaseId(), UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1",
+                instance.getReleaseId(), TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1",
                 "digest-1", "{}");
         when(releases.findById(instance.getReleaseId())).thenReturn(Optional.of(release));
         when(sessions.findByUserIdAndTaskInstanceIdAndAgentPolicyVersion(USER, instanceId, QaPolicy.VERSION))
                 .thenReturn(Optional.empty())   // getOrCreate 首次：miss
                 .thenReturn(Optional.of(session)); // insertIgnore 后读回
-        when(sessions.insertIgnore(any(), eq(USER), eq(instanceId), any(), eq("digest-1"), any(),
+        when(sessions.insertIgnore(any(), any(), eq(USER), eq(instanceId), any(), eq("digest-1"), any(),
                 eq(QaPolicy.VERSION))).thenReturn(1);
 
         var outcome = service.ask(instanceId, USER, "cmd-6", null, "首问");
 
         assertThat(outcome.isReplay()).isFalse();
-        verify(sessions).insertIgnore(any(), eq(USER), eq(instanceId), eq(instance.getReleaseId()),
+        verify(sessions).insertIgnore(any(), eq(TENANT), eq(USER), eq(instanceId), eq(instance.getReleaseId()),
                 eq("digest-1"), any(), eq(QaPolicy.VERSION));
     }
 }

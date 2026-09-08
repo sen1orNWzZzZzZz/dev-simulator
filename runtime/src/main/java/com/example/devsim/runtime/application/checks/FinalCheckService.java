@@ -111,13 +111,15 @@ public class FinalCheckService {
             // TX-A′：建 final run（saveAndFlush 让 uk_check_run_active_final 冲突在事务内暴露）
             run = tx.execute(status -> {
                 CheckRunEntity r = new CheckRunEntity(
-                        UUID.randomUUID(), instanceId, null, "SYSTEM", "QUEUED", null);
+                        UUID.randomUUID(), instance.getTenantId(), instanceId, null,
+                        "SYSTEM", "QUEUED", null);
                 r.setPlanJson(null);
                 CheckRunStateMachine.assertTransition(CheckRunStatus.QUEUED, CheckRunStatus.RUNNING);
                 r.markRunning();
                 CheckRunEntity saved = runs.saveAndFlush(r);
                 // ADR-002 D5：finalChecks 触发进操作时间线（stepKey=null 实例级，final 标记）
-                activity.record(instanceId, instance.getUserId(), null, "check.requested",
+                activity.record(instance.getTenantId(), instanceId, instance.getUserId(), null,
+                        "check.requested",
                         ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
                         Map.of("checkRunId", saved.getId().toString(), "final", true,
                                 "checks", plan.checks().stream().map(p -> p.definition().id()).toList()));
@@ -146,7 +148,8 @@ public class FinalCheckService {
                             "checkId", v.checkId(), "executionId", row.getId().toString(),
                             "status", v.result().status().name(), "final", true));
                     // ADR-002 D5：finalChecks 结果进操作时间线（实例级事件，stepKey=null）
-                    activity.record(instanceId, instance.getUserId(), null, "check.completed",
+                    activity.record(instance.getTenantId(), instanceId, instance.getUserId(), null,
+                            "check.completed",
                             ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
                             Map.of("checkId", v.checkId(), "status", v.result().status().name(),
                                     "final", true,

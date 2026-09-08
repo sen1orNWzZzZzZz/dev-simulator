@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
-import { getToken } from '../api/client';
+import { getTenant, getToken } from '../api/client';
 import type { TaskEvent } from '../api/types';
 
 /**
@@ -27,7 +27,9 @@ export function useTaskEvents(instanceId: string | undefined, onEvent?: (event: 
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const token = getToken() ?? '';
-      ws = new WebSocket(`${proto}://${location.host}/ws/task-events/${instanceId}?token=${encodeURIComponent(token)}`);
+      // ADR-003：WS 握手鉴权走 ?token=&tenant=（浏览器 WS 无法设头，SSE 先例）
+      const tenant = getTenant() ? `&tenant=${encodeURIComponent(getTenant()!)}` : '';
+      ws = new WebSocket(`${proto}://${location.host}/ws/task-events/${instanceId}?token=${encodeURIComponent(token)}${tenant}`);
       ws.onopen = () => {
         retryMs = 1000;
         reconcile(); // 重连对账：不依赖 WS 期间的漏事件

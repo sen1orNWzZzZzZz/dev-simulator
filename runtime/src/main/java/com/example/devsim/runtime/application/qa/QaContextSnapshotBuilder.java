@@ -116,7 +116,7 @@ public class QaContextSnapshotBuilder {
 
     /** 无当前步骤时的占位（attemptCount=0、startedAt=null → 阶梯/计时条件均按未满足）。 */
     private static StepInstanceEntity noStep(TaskInstanceEntity instance) {
-        return new StepInstanceEntity(null, instance.getId(), "(none)", "AVAILABLE");
+        return new StepInstanceEntity(null, instance.getTenantId(), instance.getId(), "(none)", "AVAILABLE");
     }
 
     private Map<String, Object> policyNode(QaPolicyService.EffectivePolicy policy) {

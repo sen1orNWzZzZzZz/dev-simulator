@@ -69,6 +69,8 @@ public class TaskAuthoringService {
 
     @Transactional
     public ImportResult importPackage(Path packageDir, String actor) {
+        // ADR-003：导入产出的 definition/release 归属当前工作空间租户
+        UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         Path normalized = packageDir.toAbsolutePath().normalize();
         if (!allowedRoots.isEmpty() && allowedRoots.stream().noneMatch(normalized::startsWith)) {
             // P2 安全边界：TASK_AUTHOR 不得借导入读取服务器任意目录
@@ -93,8 +95,8 @@ public class TaskAuthoringService {
                             TaskReleaseStateMachine.Status.REJECTED, TaskReleaseStateMachine.Status.DRAFT);
                     release.setStatus("DRAFT");
                     releases.save(release);
-                    recordReview(release.getId(), "IMPORT", actor, "REJECTED", "DRAFT",
-                            "Re-import of rejected candidate", null);
+                    recordReview(release.getId(), release.getTenantId(), "IMPORT", actor,
+                            "REJECTED", "DRAFT", "Re-import of rejected candidate", null);
                 }
                 return new ImportResult(release.getId(), release.getDigest(), true, release.getStatus());
             }
@@ -103,9 +105,9 @@ public class TaskAuthoringService {
             TaskDefinition def = loader.bind(tree);
             String taskKey = def.metadata().id();
 
-            TaskDefinitionEntity definition = definitions.findByTaskKey(taskKey)
+            TaskDefinitionEntity definition = definitions.findByTenantIdAndTaskKey(tenantId, taskKey)
                     .orElseGet(() -> definitions.save(new TaskDefinitionEntity(
-                            UUID.randomUUID(), taskKey, def.metadata().title(), "DRAFT")));
+                            UUID.randomUUID(), tenantId, taskKey, def.metadata().title(), "DRAFT")));
             definition.setPackageDir(packageDir.toAbsolutePath().normalize().toString());
             // 已有发布版本的 definition 保持 PUBLISHED；REJECTED 的任务被重新导入时回到 DRAFT
             if ("REJECTED".equals(definition.getStatus())) {
@@ -119,9 +121,10 @@ public class TaskAuthoringService {
             }
 
             TaskReleaseEntity release = releases.save(new TaskReleaseEntity(
-                    UUID.randomUUID(), definition.getId(), def.metadata().version(),
+                    UUID.randomUUID(), tenantId, definition.getId(), def.metadata().version(),
                     def.apiVersion(), digest, objectMapper.writeValueAsString(tree)));
-            recordReview(release.getId(), "IMPORT", actor, "NEW", "DRAFT", "Imported " + packageDir, null);
+            recordReview(release.getId(), tenantId, "IMPORT", actor, "NEW", "DRAFT",
+                    "Imported " + packageDir, null);
             return new ImportResult(release.getId(), digest, false, "DRAFT");
         } catch (ApiException | TaskValidationException e) {
             throw e;
@@ -132,9 +135,9 @@ public class TaskAuthoringService {
         }
     }
 
-    private void recordReview(UUID releaseId, String action, String actor,
+    private void recordReview(UUID releaseId, UUID tenantId, String action, String actor,
                               String from, String to, String comment, String reportJson) {
-        reviews.save(new TaskReviewEntity(UUID.randomUUID(), releaseId, action, actor,
+        reviews.save(new TaskReviewEntity(UUID.randomUUID(), tenantId, releaseId, action, actor,
                 from, to, comment, reportJson));
     }
 

@@ -18,6 +18,10 @@ public class CheckExecutionEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自父实例。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     /** 所属 CheckRun；P1 前历史行为空（V4 回填后非空）。 */
     @Column(name = "check_run_id")
     private UUID checkRunId;
@@ -70,9 +74,11 @@ public class CheckExecutionEntity {
     protected CheckExecutionEntity() {
     }
 
-    public CheckExecutionEntity(UUID id, UUID checkRunId, UUID taskInstanceId, UUID stepInstanceId,
-                                String checkKey, String triggerType, String status, String commandId) {
+    public CheckExecutionEntity(UUID id, UUID tenantId, UUID checkRunId, UUID taskInstanceId,
+                                UUID stepInstanceId, String checkKey, String triggerType,
+                                String status, String commandId) {
         this.id = id;
+        this.tenantId = tenantId;
         this.checkRunId = checkRunId;
         this.taskInstanceId = taskInstanceId;
         this.stepInstanceId = stepInstanceId;
@@ -83,6 +89,7 @@ public class CheckExecutionEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getCheckRunId() { return checkRunId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public UUID getStepInstanceId() { return stepInstanceId; }

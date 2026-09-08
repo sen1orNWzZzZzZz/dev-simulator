@@ -21,6 +21,10 @@ public class TaskReviewEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：与所属 release 同租户。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "release_id", nullable = false)
     private UUID releaseId;
 
@@ -49,9 +53,10 @@ public class TaskReviewEntity {
     protected TaskReviewEntity() {
     }
 
-    public TaskReviewEntity(UUID id, UUID releaseId, String action, String actor,
+    public TaskReviewEntity(UUID id, UUID tenantId, UUID releaseId, String action, String actor,
                             String fromStatus, String toStatus, String comment, String reportJson) {
         this.id = id;
+        this.tenantId = tenantId;
         this.releaseId = releaseId;
         this.action = action;
         this.actor = actor;
@@ -62,6 +67,7 @@ public class TaskReviewEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getReleaseId() { return releaseId; }
     public String getAction() { return action; }
     public String getActor() { return actor; }

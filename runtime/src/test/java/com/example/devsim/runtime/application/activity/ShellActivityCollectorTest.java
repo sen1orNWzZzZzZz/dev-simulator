@@ -25,6 +25,8 @@ import static org.mockito.Mockito.when;
 /** ShellActivityCollector：实例间故障隔离、截断丢尾行、空批不写库。 */
 class ShellActivityCollectorTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskInstanceRepository instances;
     private SandboxCoordinator coordinator;
     private ActivityRecorder recorder;
@@ -40,8 +42,8 @@ class ShellActivityCollectorTest {
         recorder = mock(ActivityRecorder.class);
         collector = new ShellActivityCollector(instances, coordinator, recorder);
 
-        instanceA = new TaskInstanceEntity(UUID.randomUUID(), "student-1", UUID.randomUUID(), "RUNNING", null);
-        instanceB = new TaskInstanceEntity(UUID.randomUUID(), "student-2", UUID.randomUUID(), "RUNNING", null);
+        instanceA = new TaskInstanceEntity(UUID.randomUUID(), TENANT, "student-1", UUID.randomUUID(), "RUNNING", null);
+        instanceB = new TaskInstanceEntity(UUID.randomUUID(), TENANT, "student-2", UUID.randomUUID(), "RUNNING", null);
         when(instances.findByStatus("RUNNING")).thenReturn(List.of(instanceA, instanceB));
     }
 
@@ -59,7 +61,7 @@ class ShellActivityCollectorTest {
 
         collector.poll();
 
-        verify(recorder).ingestShellBatch(eq(instanceB.getId()), eq("student-2"), anyString());
+        verify(recorder).ingestShellBatch(eq(TENANT), eq(instanceB.getId()), eq("student-2"), anyString());
     }
 
     @Test
@@ -70,7 +72,7 @@ class ShellActivityCollectorTest {
 
         collector.poll();
 
-        verify(recorder).ingestShellBatch(eq(instanceA.getId()), anyString(), eq("{\"full\":1}"));
+        verify(recorder).ingestShellBatch(eq(TENANT), eq(instanceA.getId()), anyString(), eq("{\"full\":1}"));
     }
 
     @Test
@@ -81,7 +83,7 @@ class ShellActivityCollectorTest {
 
         collector.poll();
 
-        verify(recorder, never()).ingestShellBatch(any(), anyString(), anyString());
+        verify(recorder, never()).ingestShellBatch(any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -90,7 +92,7 @@ class ShellActivityCollectorTest {
 
         collector.poll();
 
-        verify(recorder, never()).ingestShellBatch(any(), anyString(), anyString());
+        verify(recorder, never()).ingestShellBatch(any(), any(), anyString(), anyString());
     }
 
     @Test

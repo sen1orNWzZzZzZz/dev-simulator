@@ -9,7 +9,9 @@ import java.util.UUID;
 
 public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity, UUID> {
 
-    Optional<TaskInstanceEntity> findByUserIdAndIdempotencyKey(String userId, String idempotencyKey);
+    /** ADR-003：幂等键租户内唯一（uk_task_instance_idem: tenant_id+user_id+idempotency_key）。 */
+    Optional<TaskInstanceEntity> findByTenantIdAndUserIdAndIdempotencyKey(
+            UUID tenantId, String userId, String idempotencyKey);
 
     List<TaskInstanceEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
 
@@ -17,14 +19,17 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
     List<TaskInstanceEntity> findByStatus(String status);
 
     /** 重连语义：用户在指定 release 上最新的活跃实例（存在即复用，不新建沙箱）。 */
-    Optional<TaskInstanceEntity> findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
-            String userId, UUID releaseId, List<String> statuses);
+    Optional<TaskInstanceEntity> findFirstByTenantIdAndUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
+            UUID tenantId, String userId, UUID releaseId, List<String> statuses);
 
-    /** 每用户活跃实例计数（P1：并发上限）。 */
-    long countByUserIdAndStatusIn(String userId, List<String> statuses);
+    /** 每用户活跃实例计数（P1：并发上限；ADR-003 起按租户计）。 */
+    long countByTenantIdAndUserIdAndStatusIn(UUID tenantId, String userId, List<String> statuses);
 
     /** PROVISIONING 兜底：创建时间早于阈值的卡死实例。 */
     List<TaskInstanceEntity> findByStatusAndCreatedAtBefore(String status, Instant threshold);
+
+    /** 实例观察：当前租户全量列表（平台管理员跨租户用 findAllByOrderByCreatedAtDesc）。 */
+    List<TaskInstanceEntity> findByTenantIdOrderByCreatedAtDesc(UUID tenantId);
 
     /** M2 实例观察：管理端全量列表（M2 不分页，TODO：量大后分页）。 */
     List<TaskInstanceEntity> findAllByOrderByCreatedAtDesc();

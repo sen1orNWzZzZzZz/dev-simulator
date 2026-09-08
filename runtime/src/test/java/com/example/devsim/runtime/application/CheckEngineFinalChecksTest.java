@@ -54,6 +54,7 @@ import static org.mockito.Mockito.when;
 class CheckEngineFinalChecksTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private CheckEngine engine;
     private TaskInstanceEntity instance;
@@ -101,14 +102,14 @@ class CheckEngineFinalChecksTest {
 
         UUID instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
-        step1 = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "AVAILABLE");
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
+        step1 = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "AVAILABLE");
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = new ObjectMapper()
                 .writeValueAsString(loader.readTree(FINAL_CHECK_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest", definitionJson);
 
         when(instances.findById(instanceId)).thenAnswer(inv -> Optional.of(instance));
         when(steps.findByTaskInstanceIdAndStepKey(instanceId, "step-one")).thenReturn(Optional.of(step1));
@@ -143,7 +144,9 @@ class CheckEngineFinalChecksTest {
         when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
 
         ObjectMapper mapper = new ObjectMapper();
-        TaskCatalogService catalog = new TaskCatalogService(releases, loader);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
+        TaskCatalogService catalog = new TaskCatalogService(releases, loader, tenantService);
         ValidationPlanCompiler compiler = new ValidationPlanCompiler("120s");
         ValidationExecutor validationExecutor = new NativeCheckerExecutor(
                 new CheckerRegistry(List.of(new CommandExistsChecker())), new AssertionEngine());

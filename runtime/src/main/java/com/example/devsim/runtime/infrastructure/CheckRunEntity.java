@@ -23,6 +23,10 @@ public class CheckRunEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自父实例。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "task_instance_id", nullable = false)
     private UUID taskInstanceId;
 
@@ -63,9 +67,10 @@ public class CheckRunEntity {
     protected CheckRunEntity() {
     }
 
-    public CheckRunEntity(UUID id, UUID taskInstanceId, UUID stepInstanceId,
+    public CheckRunEntity(UUID id, UUID tenantId, UUID taskInstanceId, UUID stepInstanceId,
                           String triggerType, String status, String commandId) {
         this.id = id;
+        this.tenantId = tenantId;
         this.taskInstanceId = taskInstanceId;
         this.stepInstanceId = stepInstanceId;
         this.triggerType = triggerType;
@@ -74,6 +79,7 @@ public class CheckRunEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public UUID getStepInstanceId() { return stepInstanceId; }
     public String getCommandId() { return commandId; }

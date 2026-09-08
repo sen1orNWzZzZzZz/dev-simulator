@@ -24,13 +24,14 @@ public interface TaskActivityEventRepository extends JpaRepository<TaskActivityE
     @Modifying
     @Query(value = """
             insert into task_activity_event
-                (id, task_instance_id, user_id, step_key, event_type, source, trust,
+                (id, tenant_id, task_instance_id, user_id, step_key, event_type, source, trust,
                  event_id, payload_json, occurred_at, ingested_at)
-            values (:id, :taskInstanceId, :userId, :stepKey, :eventType, :source, :trust,
+            values (:id, :tenantId, :taskInstanceId, :userId, :stepKey, :eventType, :source, :trust,
                     :eventId, cast(:payloadJson as jsonb), :occurredAt, now())
             on conflict (task_instance_id, event_id) do nothing
             """, nativeQuery = true)
     int insertIgnore(@Param("id") UUID id,
+                     @Param("tenantId") UUID tenantId,
                      @Param("taskInstanceId") UUID taskInstanceId,
                      @Param("userId") String userId,
                      @Param("stepKey") String stepKey,

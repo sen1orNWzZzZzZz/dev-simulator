@@ -49,6 +49,7 @@ public class TaskRuntimeService {
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
     private final ActivityRecorder activity;
+    private final com.example.devsim.tenant.application.TenantService tenantService;
     private final org.springframework.context.ApplicationEventPublisher springEvents;
     private final long maxRenewMinutes;
     private final Duration maxTotalLease;
@@ -63,6 +64,7 @@ public class TaskRuntimeService {
                               CheckExecutionRepository executions, TaskReleaseRepository releases,
                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
                               EventPublisher events, ActivityRecorder activity,
+                              com.example.devsim.tenant.application.TenantService tenantService,
                               org.springframework.context.ApplicationEventPublisher springEvents,
                               @Value("${devsim.lease.max-renew-minutes:60}") long maxRenewMinutes,
                               @Value("${devsim.lease.max-total-hours:8}") long maxTotalHours,
@@ -76,6 +78,7 @@ public class TaskRuntimeService {
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
         this.activity = activity;
+        this.tenantService = tenantService;
         this.springEvents = springEvents;
         this.maxRenewMinutes = maxRenewMinutes;
         this.maxTotalLease = Duration.ofHours(maxTotalHours);
@@ -92,24 +95,27 @@ public class TaskRuntimeService {
 
     private TaskInstanceView doStart(String userId, UUID releaseId, String idempotencyKey,
                                      boolean requirePublished, boolean resumeExisting) {
+        // ADR-003：实例归属当前工作空间租户；异步 provision 从实例行恢复租户（§18.4）
+        java.util.UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         if (idempotencyKey != null) {
-            var replay = instances.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+            var replay = instances.findByTenantIdAndUserIdAndIdempotencyKey(tenantId, userId, idempotencyKey);
             if (replay.isPresent()) {
                 return getView(replay.get().getId(), userId);
             }
         }
         TaskReleaseEntity release = releases.findById(releaseId)
                 .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        assertReleaseVisible(release);
         // 重连语义：租约期内已有活跃实例（含 DEPRECATED 版本的运行中实例）直接复用，
         // 退出实验再进来不必新建沙箱。reset 显式重建，不走此分支。
         if (resumeExisting) {
-            var active = instances.findFirstByUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
-                    userId, releaseId, ACTIVE_STATUSES);
+            var active = instances.findFirstByTenantIdAndUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
+                    tenantId, userId, releaseId, ACTIVE_STATUSES);
             if (active.isPresent()) {
                 log.info("Reusing active instance {} for user {} on release {}",
                         active.get().getId(), userId, releaseId);
                 // ADR-002 D5：租约期内重连是诊断相关的生命周期事件
-                activity.record(active.get().getId(), userId, null, "sandbox.reconnected",
+                activity.record(tenantId, active.get().getId(), userId, null, "sandbox.reconnected",
                         ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
                 return getView(active.get().getId(), userId);
             }
@@ -121,7 +127,7 @@ public class TaskRuntimeService {
                     Map.of("currentStatus", release.getStatus()));
         }
         // P1：每用户活跃实例上限，防止容器资源被无意/有意打爆
-        long active = instances.countByUserIdAndStatusIn(userId, ACTIVE_STATUSES);
+        long active = instances.countByTenantIdAndUserIdAndStatusIn(tenantId, userId, ACTIVE_STATUSES);
         if (active >= maxActiveInstancesPerUser) {
             throw ApiException.conflict("Active instance limit reached",
                     Map.of("limit", maxActiveInstancesPerUser, "active", active));
@@ -129,10 +135,11 @@ public class TaskRuntimeService {
         TaskDefinition definition = catalog.loadDefinition(release);
 
         TaskInstanceEntity instance = instances.save(new TaskInstanceEntity(
-                UUID.randomUUID(), userId, releaseId, TaskInstanceStatus.CREATED.name(), idempotencyKey));
+                UUID.randomUUID(), tenantId, userId, releaseId,
+                TaskInstanceStatus.CREATED.name(), idempotencyKey));
         for (StepDefinition step : definition.steps()) {
             steps.save(new StepInstanceEntity(
-                    UUID.randomUUID(), instance.getId(), step.id(), StepStatus.LOCKED.name()));
+                    UUID.randomUUID(), tenantId, instance.getId(), step.id(), StepStatus.LOCKED.name()));
         }
         transition(instance, TaskInstanceStatus.PROVISIONING);
         events.publish("task_instance", instance.getId(), "sandbox-status",
@@ -206,7 +213,7 @@ public class TaskRuntimeService {
         // 实例已锁定该 release，重建豁免 PUBLISHED 校验（弃用任务的历史实例可重置但不可新建）
         TaskInstanceView fresh = doStart(userId, releaseId, null, false, false);
         // ADR-002 D5：reset 事件落在旧实例时间线上（新实例另起一条时间线）
-        activity.record(instanceId, userId, null, "sandbox.reset",
+        activity.record(instance.getTenantId(), instanceId, userId, null, "sandbox.reset",
                 ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM,
                 Map.of("newInstanceId", fresh.instanceId().toString()));
         return fresh;
@@ -245,7 +252,7 @@ public class TaskRuntimeService {
         sandboxCoordinator.extendLease(instanceId, newExpires);
         events.publish("task_instance", instanceId, "lease-renewed",
                 Map.of("expiresAt", newExpires.toString()));
-        activity.record(instanceId, userId, null, "sandbox.renewed",
+        activity.record(instance.getTenantId(), instanceId, userId, null, "sandbox.renewed",
                 ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM,
                 Map.of("expiresAt", newExpires.toString()));
         return getView(instanceId, userId);
@@ -257,7 +264,32 @@ public class TaskRuntimeService {
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
+        assertTenantVisible(instance);
         return instance;
+    }
+
+    /**
+     * ADR-003 §9.3：资源行 tenant_id 必须等于当前工作空间（平台管理员跨租户管理豁免）。
+     * 匿名/异步线程无 TenantContext 时跳过（异步路径的租户来自持久化行本身）。
+     */
+    public static void assertTenantVisible(TaskInstanceEntity instance) {
+        var ctx = com.example.devsim.tenant.application.TenantContext.current();
+        if (ctx != null && !ctx.owns(instance.getTenantId())) {
+            throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instance.getId());
+        }
+    }
+
+    /** ADR-003 §10：release 可见性 = 平台公共任务 或 当前租户任务。 */
+    private void assertReleaseVisible(TaskReleaseEntity release) {
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        if (!ctx.isPlatformAdmin() && !ctx.tenantId().equals(release.getTenantId())
+                && !platformTenantId().equals(release.getTenantId())) {
+            throw ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + release.getId());
+        }
+    }
+
+    private java.util.UUID platformTenantId() {
+        return tenantService.platformTenantId();
     }
 
     void transition(TaskInstanceEntity instance, TaskInstanceStatus to) {

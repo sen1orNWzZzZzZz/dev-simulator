@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ApiError } from '../api/client';
 
@@ -59,6 +59,9 @@ export function LoginPage() {
             {submitting ? '登录中…' : '登录'}
           </button>
         </form>
+        <div className="muted" style={{ fontSize: 11, textAlign: 'center' }}>
+          没有账号？<Link to="/register" style={{ color: 'var(--accent)' }}>注册</Link>
+        </div>
       </div>
     </div>
   );

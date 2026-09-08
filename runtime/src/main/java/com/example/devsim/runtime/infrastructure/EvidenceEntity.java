@@ -17,6 +17,10 @@ public class EvidenceEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自 check_execution。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "check_execution_id", nullable = false)
     private UUID checkExecutionId;
 
@@ -42,9 +46,10 @@ public class EvidenceEntity {
     protected EvidenceEntity() {
     }
 
-    public EvidenceEntity(UUID id, UUID checkExecutionId, String kind, String summary,
+    public EvidenceEntity(UUID id, UUID tenantId, UUID checkExecutionId, String kind, String summary,
                           String payloadJson, String sensitivity, boolean redacted) {
         this.id = id;
+        this.tenantId = tenantId;
         this.checkExecutionId = checkExecutionId;
         this.kind = kind;
         this.summary = summary;
@@ -54,6 +59,7 @@ public class EvidenceEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getCheckExecutionId() { return checkExecutionId; }
     public String getKind() { return kind; }
     public String getSummary() { return summary; }

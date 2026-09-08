@@ -45,8 +45,9 @@ public class QaSessionService {
             return existing.get();
         }
         TaskReleaseEntity release = releases.findById(instance.getReleaseId()).orElseThrow();
-        sessions.insertIgnore(UUID.randomUUID(), instance.getUserId(), instance.getId(),
-                release.getId(), release.getDigest(), UUID.randomUUID(), QaPolicy.VERSION);
+        sessions.insertIgnore(UUID.randomUUID(), instance.getTenantId(), instance.getUserId(),
+                instance.getId(), release.getId(), release.getDigest(), UUID.randomUUID(),
+                QaPolicy.VERSION);
         return sessions.findByUserIdAndTaskInstanceIdAndAgentPolicyVersion(
                 instance.getUserId(), instance.getId(), QaPolicy.VERSION).orElseThrow();
     }

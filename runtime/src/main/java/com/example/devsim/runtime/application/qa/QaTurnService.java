@@ -183,6 +183,7 @@ public class QaTurnService {
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
+        com.example.devsim.runtime.application.TaskRuntimeService.assertTenantVisible(instance);
         return instance;
     }
 

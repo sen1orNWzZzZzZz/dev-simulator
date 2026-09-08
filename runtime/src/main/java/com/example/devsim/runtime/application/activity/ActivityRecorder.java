@@ -52,21 +52,21 @@ public class ActivityRecorder {
         this.mapper = mapper;
     }
 
-    /** 平台事件：eventId 平台生成（同 tx 单次写入，不会冲突）。 */
-    public void record(UUID instanceId, String userId, String stepKey, String eventType,
+    /** 平台事件：eventId 平台生成（同 tx 单次写入，不会冲突）。tenantId 来自父实例行（ADR-003）。 */
+    public void record(UUID tenantId, UUID instanceId, String userId, String stepKey, String eventType,
                        String source, String trust, Map<String, Object> payload) {
         events.save(new TaskActivityEventEntity(
-                UUID.randomUUID(), instanceId, userId, stepKey, eventType, source, trust,
+                UUID.randomUUID(), tenantId, instanceId, userId, stepKey, eventType, source, trust,
                 UUID.randomUUID().toString(), payloadJson(payload), Instant.now()));
     }
 
     /** UI 上报事件：eventId 客户端生成（双击/重试幂等，重复静默跳过）。 */
-    public void recordUi(UUID instanceId, String userId, String stepKey,
+    public void recordUi(UUID tenantId, UUID instanceId, String userId, String stepKey,
                          String eventType, String eventId, Map<String, Object> payload) {
         if (eventId == null || eventId.length() > MAX_EVENT_FIELD) {
             eventId = UUID.randomUUID().toString();
         }
-        events.insertIgnore(UUID.randomUUID(), instanceId, userId, stepKey, eventType,
+        events.insertIgnore(UUID.randomUUID(), tenantId, instanceId, userId, stepKey, eventType,
                 SOURCE_UI, TRUST_USER_REPORTED, eventId, payloadJson(payload), Instant.now());
     }
 
@@ -75,14 +75,14 @@ public class ActivityRecorder {
      * 逐行 insertIgnore 保证采集器重读/容器内残留重放不产生重复行。
      */
     @Transactional
-    public int ingestShellBatch(UUID instanceId, String userId, String jsonl) {
+    public int ingestShellBatch(UUID tenantId, UUID instanceId, String userId, String jsonl) {
         int ingested = 0;
         for (String line : jsonl.split("\n")) {
             if (line.isBlank()) {
                 continue;
             }
             try {
-                ingested += ingestShellLine(instanceId, userId, line);
+                ingested += ingestShellLine(tenantId, instanceId, userId, line);
             } catch (Exception e) {
                 // UNTRUSTED 输入：单行畸形不影响整批
                 log.debug("activity shell line skipped ({}): {}", instanceId, e.getMessage());
@@ -91,7 +91,8 @@ public class ActivityRecorder {
         return ingested;
     }
 
-    private int ingestShellLine(UUID instanceId, String userId, String line) throws Exception {
+    private int ingestShellLine(UUID tenantId, UUID instanceId, String userId, String line)
+            throws Exception {
         JsonNode node = mapper.readTree(line);
         String eventId = text(node, "eventId");
         String type = text(node, "type");
@@ -133,7 +134,7 @@ public class ActivityRecorder {
                 return 0; // 未知类型不入库
             }
         }
-        return events.insertIgnore(UUID.randomUUID(), instanceId, userId, null, type,
+        return events.insertIgnore(UUID.randomUUID(), tenantId, instanceId, userId, null, type,
                 SOURCE_SHELL_HOOK, TRUST_UNTRUSTED, eventId,
                 redactor.capPayloadJson(mapper.writeValueAsString(payload)), occurredAt);
     }

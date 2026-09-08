@@ -42,16 +42,20 @@ public class TaskReviewService {
     private final TaskReviewRepository reviews;
     private final TaskPackageValidator validator;
     private final TaskCatalogService catalog;
+    private final com.example.devsim.tenant.application.TenantService tenantService;
     private final ObjectMapper objectMapper;
 
     public TaskReviewService(TaskReleaseRepository releases, TaskDefinitionRepository definitions,
                              TaskReviewRepository reviews, TaskPackageValidator validator,
-                             TaskCatalogService catalog, ObjectMapper objectMapper) {
+                             TaskCatalogService catalog,
+                             com.example.devsim.tenant.application.TenantService tenantService,
+                             ObjectMapper objectMapper) {
         this.releases = releases;
         this.definitions = definitions;
         this.reviews = reviews;
         this.validator = validator;
         this.catalog = catalog;
+        this.tenantService = tenantService;
         this.objectMapper = objectMapper;
     }
 
@@ -114,8 +118,7 @@ public class TaskReviewService {
     /** Deprecate a published task: history instances keep running, no new starts by default. */
     @Transactional
     public void deprecate(String taskKey, String actor) {
-        TaskDefinitionEntity definition = definitions.findByTaskKey(taskKey)
-                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Task not found: " + taskKey));
+        TaskDefinitionEntity definition = resolveDefinition(taskKey);
         if (!"PUBLISHED".equals(definition.getStatus())) {
             throw ApiException.conflict("Only PUBLISHED tasks can be deprecated",
                     Map.of("currentStatus", definition.getStatus()));
@@ -133,8 +136,7 @@ public class TaskReviewService {
     /** Archive a deprecated task: read-only audit state. */
     @Transactional
     public void archive(String taskKey, String actor) {
-        TaskDefinitionEntity definition = definitions.findByTaskKey(taskKey)
-                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Task not found: " + taskKey));
+        TaskDefinitionEntity definition = resolveDefinition(taskKey);
         if (!"DEPRECATED".equals(definition.getStatus())) {
             throw ApiException.conflict("Only DEPRECATED tasks can be archived",
                     Map.of("currentStatus", definition.getStatus()));
@@ -187,18 +189,35 @@ public class TaskReviewService {
     }
 
     public List<DefinitionView> listDefinitions() {
-        return definitions.findAll().stream()
+        return definitions.findByTenantIdIn(visibleTenantIds()).stream()
                 .map(d -> new DefinitionView(d.getTaskKey(), d.getTitle(), d.getStatus(),
                         d.getLatestVersion(), d.getUpdatedAt().toString()))
                 .toList();
     }
 
     public List<ReleaseView> listReleases(String taskKey) {
-        TaskDefinitionEntity definition = definitions.findByTaskKey(taskKey)
-                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Task not found: " + taskKey));
+        TaskDefinitionEntity definition = resolveDefinition(taskKey);
         return releases.findByTaskDefinitionIdOrderByCreatedAtDesc(definition.getId()).stream()
                 .map(this::toView)
                 .toList();
+    }
+
+    /** ADR-003：taskKey 解析顺序 = 当前租户优先，其次平台公共任务。 */
+    private TaskDefinitionEntity resolveDefinition(String taskKey) {
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        return definitions.findByTenantIdAndTaskKey(ctx.tenantId(), taskKey)
+                .or(() -> definitions.findByTenantIdAndTaskKey(platformTenantId(), taskKey))
+                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Task not found: " + taskKey));
+    }
+
+    private List<UUID> visibleTenantIds() {
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        UUID platform = platformTenantId();
+        return ctx.tenantId().equals(platform) ? List.of(platform) : List.of(platform, ctx.tenantId());
+    }
+
+    private UUID platformTenantId() {
+        return tenantService.platformTenantId();
     }
 
     // ---- internals ----
@@ -225,13 +244,20 @@ public class TaskReviewService {
 
     private void record(TaskReleaseEntity release, String action, String actor,
                         String from, String to, String comment, String reportJson) {
-        reviews.save(new TaskReviewEntity(UUID.randomUUID(), release.getId(), action, actor,
-                from, to, comment, reportJson));
+        reviews.save(new TaskReviewEntity(UUID.randomUUID(), release.getTenantId(), release.getId(),
+                action, actor, from, to, comment, reportJson));
     }
 
     private TaskReleaseEntity loadRelease(UUID releaseId) {
-        return releases.findById(releaseId)
+        TaskReleaseEntity release = releases.findById(releaseId)
                 .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        // ADR-003：评审操作不得跨租户（平台公共任务对所有工作空间可见）
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        if (!ctx.isPlatformAdmin() && !ctx.tenantId().equals(release.getTenantId())
+                && !platformTenantId().equals(release.getTenantId())) {
+            throw ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId);
+        }
+        return release;
     }
 
     private TaskDefinitionEntity loadDefinition(TaskReleaseEntity release) {

@@ -44,6 +44,7 @@ import static org.mockito.Mockito.when;
 class QaSessionIsolationTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private static String yaml(String id, String title, String stepId, String stepTitle) {
         return """
@@ -131,18 +132,18 @@ class QaSessionIsolationTest {
         TaskYamlLoader loader = new TaskYamlLoader();
         UUID releaseAId = UUID.randomUUID();
         UUID releaseBId = UUID.randomUUID();
-        TaskReleaseEntity releaseA = new TaskReleaseEntity(releaseAId, UUID.randomUUID(), "1.0.0",
+        TaskReleaseEntity releaseA = new TaskReleaseEntity(releaseAId, TENANT, UUID.randomUUID(), "1.0.0",
                 "simulator.dev/v1alpha1", "digest-a",
                 mapper.writeValueAsString(loader.readTree(yaml("task-a", "Task A", "a-step", "步骤A"))));
-        TaskReleaseEntity releaseB = new TaskReleaseEntity(releaseBId, UUID.randomUUID(), "1.0.0",
+        TaskReleaseEntity releaseB = new TaskReleaseEntity(releaseBId, TENANT, UUID.randomUUID(), "1.0.0",
                 "simulator.dev/v1alpha1", "digest-b",
                 mapper.writeValueAsString(loader.readTree(yaml("task-b", "Task B", "b-step", "步骤B"))));
         instanceA = UUID.randomUUID();
         instanceB = UUID.randomUUID();
-        TaskInstanceEntity instA = new TaskInstanceEntity(instanceA, USER, releaseAId, "RUNNING", null);
-        TaskInstanceEntity instB = new TaskInstanceEntity(instanceB, USER, releaseBId, "RUNNING", null);
-        StepInstanceEntity stepA = new StepInstanceEntity(UUID.randomUUID(), instanceA, "a-step", "IN_PROGRESS");
-        StepInstanceEntity stepB = new StepInstanceEntity(UUID.randomUUID(), instanceB, "b-step", "AVAILABLE");
+        TaskInstanceEntity instA = new TaskInstanceEntity(instanceA, TENANT, USER, releaseAId, "RUNNING", null);
+        TaskInstanceEntity instB = new TaskInstanceEntity(instanceB, TENANT, USER, releaseBId, "RUNNING", null);
+        StepInstanceEntity stepA = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceA, "a-step", "IN_PROGRESS");
+        StepInstanceEntity stepB = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceB, "b-step", "AVAILABLE");
 
         when(instances.findById(instanceA)).thenReturn(Optional.of(instA));
         when(instances.findById(instanceB)).thenReturn(Optional.of(instB));
@@ -152,7 +153,7 @@ class QaSessionIsolationTest {
         when(steps.findByTaskInstanceId(instanceB)).thenReturn(List.of(stepB));
         when(steps.findByTaskInstanceIdAndStepKey(instanceA, "a-step")).thenReturn(Optional.of(stepA));
 
-        CheckExecutionEntity failedA = new CheckExecutionEntity(UUID.randomUUID(), UUID.randomUUID(),
+        CheckExecutionEntity failedA = new CheckExecutionEntity(UUID.randomUUID(), TENANT, UUID.randomUUID(),
                 instanceA, stepA.getId(), "c1", "MANUAL", "FAILED", "cmd-a0");
         failedA.finish("FAILED", "A 的 bash 未找到", null, null, null, 10);
         when(checkExecutions.findByTaskInstanceIdOrderByStartedAtDesc(instanceA))
@@ -186,10 +187,10 @@ class QaSessionIsolationTest {
         when(sessions.findByUserIdAndTaskInstanceIdAndAgentPolicyVersion(any(), any(), any()))
                 .thenAnswer(inv -> Optional.ofNullable(sessionStore.get(
                         key(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)))));
-        when(sessions.insertIgnore(any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(sessions.insertIgnore(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             QaSessionEntity created = new QaSessionEntity(inv.getArgument(0), inv.getArgument(1),
                     inv.getArgument(2), inv.getArgument(3), inv.getArgument(4),
-                    inv.getArgument(5), inv.getArgument(6));
+                    inv.getArgument(5), inv.getArgument(6), inv.getArgument(7));
             String key = key(created.getUserId(), created.getTaskInstanceId(),
                     created.getAgentPolicyVersion());
             if (sessionStore.putIfAbsent(key, created) == null) {
@@ -219,10 +220,12 @@ class QaSessionIsolationTest {
         when(turns.findById(any())).thenAnswer(inv -> Optional.ofNullable(turnsById.get(inv.getArgument(0))));
 
         harness = new RecordingHarness(mapper);
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
         QaContextSnapshotBuilder builder = new QaContextSnapshotBuilder(
                 new QaContextReadService(steps, checkExecutions, activityEvents,
                         new QaPolicyService("", false), mapper),
-                releases, new TaskCatalogService(releases, loader), mapper);
+                releases, new TaskCatalogService(releases, loader, tenantService), mapper);
         QaSessionService sessionService = new QaSessionService(sessions, turns, releases);
         QaTurnCompleter turnCompleter = new QaTurnCompleter(turns, sessions);
         QaTurnEventRegistry registry = new QaTurnEventRegistry(mapper);
@@ -293,7 +296,7 @@ class QaSessionIsolationTest {
     }
 
     private TaskActivityEventEntity activityEvent(UUID instanceId, long cursor, String payloadJson) {
-        TaskActivityEventEntity event = new TaskActivityEventEntity(UUID.randomUUID(), instanceId, USER,
+        TaskActivityEventEntity event = new TaskActivityEventEntity(UUID.randomUUID(), TENANT, instanceId, USER,
                 null, "terminal.command.started", "SHELL_HOOK", "UNTRUSTED",
                 "evt-" + cursor, payloadJson, Instant.now());
         ReflectionTestUtils.setField(event, "cursor", cursor);

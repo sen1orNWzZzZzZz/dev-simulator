@@ -38,6 +38,7 @@ import static org.mockito.Mockito.when;
 class QaContextSnapshotBuilderTest {
 
     private static final String USER = "student-1";
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private static final String TWO_STEP_YAML = """
             apiVersion: simulator.dev/v1alpha1
@@ -88,16 +89,16 @@ class QaContextSnapshotBuilderTest {
 
         instanceId = UUID.randomUUID();
         UUID releaseId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, USER, releaseId, "RUNNING", null);
-        session = new QaSessionEntity(UUID.randomUUID(), USER, instanceId, releaseId,
+        instance = new TaskInstanceEntity(instanceId, TENANT, USER, releaseId, "RUNNING", null);
+        session = new QaSessionEntity(UUID.randomUUID(), TENANT, USER, instanceId, releaseId,
                 "digest-1", UUID.randomUUID(), QaPolicy.VERSION);
-        stepOne = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-one", "AVAILABLE");
-        stepTwo = new StepInstanceEntity(UUID.randomUUID(), instanceId, "step-two", "LOCKED");
+        stepOne = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-one", "AVAILABLE");
+        stepTwo = new StepInstanceEntity(UUID.randomUUID(), TENANT, instanceId, "step-two", "LOCKED");
 
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = mapper.writeValueAsString(loader.readTree(TWO_STEP_YAML));
         TaskReleaseEntity release = new TaskReleaseEntity(
-                releaseId, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest-1", definitionJson);
+                releaseId, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "digest-1", definitionJson);
 
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(steps.findByTaskInstanceId(instanceId)).thenReturn(List.of(stepOne, stepTwo));
@@ -107,10 +108,12 @@ class QaContextSnapshotBuilderTest {
         when(activityEvents.findByTaskInstanceIdAndCursorGreaterThanOrderByCursorAsc(
                 eq(instanceId), anyLong(), any(Limit.class))).thenReturn(List.of());
 
+        var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(tenantService.platformTenantId()).thenReturn(TENANT);
         builder = new QaContextSnapshotBuilder(
                 new QaContextReadService(steps, checkExecutions, activityEvents,
                         new QaPolicyService("", false), mapper),
-                releases, new TaskCatalogService(releases, loader), mapper);
+                releases, new TaskCatalogService(releases, loader, tenantService), mapper);
     }
 
     @Test
@@ -159,7 +162,7 @@ class QaContextSnapshotBuilderTest {
     void lastFailedInferredWhenNothingActiveOrAvailable() throws Exception {
         stepOne.setStatus("BLOCKED");
         stepTwo.markPassed();
-        CheckExecutionEntity failed = new CheckExecutionEntity(UUID.randomUUID(), UUID.randomUUID(),
+        CheckExecutionEntity failed = new CheckExecutionEntity(UUID.randomUUID(), TENANT, UUID.randomUUID(),
                 instanceId, stepOne.getId(), "c1", "MANUAL", "FAILED", "cmd-1");
         failed.finish("FAILED", "bash 未找到", null, null, null, 12);
         when(checkExecutions.findByTaskInstanceIdOrderByStartedAtDesc(instanceId))
@@ -239,14 +242,16 @@ class QaContextSnapshotBuilderTest {
         TaskYamlLoader loader = new TaskYamlLoader();
         String definitionJson = mapper.writeValueAsString(loader.readTree(yaml));
         TaskReleaseEntity hintedRelease = new TaskReleaseEntity(
-                instance.getReleaseId(), UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1",
+                instance.getReleaseId(), TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1",
                 "digest-1", definitionJson);
         TaskReleaseRepository releases = mock(TaskReleaseRepository.class);
         when(releases.findById(instance.getReleaseId())).thenReturn(Optional.of(hintedRelease));
+        var hintedTenantService = mock(com.example.devsim.tenant.application.TenantService.class);
+        when(hintedTenantService.platformTenantId()).thenReturn(TENANT);
         QaContextSnapshotBuilder hintedBuilder = new QaContextSnapshotBuilder(
                 new QaContextReadService(steps, checkExecutions, activityEvents,
                         new QaPolicyService("", false), mapper),
-                releases, new TaskCatalogService(releases, loader), mapper);
+                releases, new TaskCatalogService(releases, loader, hintedTenantService), mapper);
 
         var snapshot = hintedBuilder.build(instance, session, "step-one");
 
@@ -267,7 +272,7 @@ class QaContextSnapshotBuilderTest {
     void activityWindowTruncatesAtFiftyAndHashIsDeterministic() throws Exception {
         List<TaskActivityEventEntity> fiftyOne = new ArrayList<>();
         for (int i = 0; i < 51; i++) {
-            fiftyOne.add(new TaskActivityEventEntity(UUID.randomUUID(), instanceId, USER, null,
+            fiftyOne.add(new TaskActivityEventEntity(UUID.randomUUID(), TENANT, instanceId, USER, null,
                     "terminal.command.started", "SHELL_HOOK", "UNTRUSTED", "evt-" + i,
                     "{\"command\":\"cmd" + i + "\"}", Instant.now()));
         }

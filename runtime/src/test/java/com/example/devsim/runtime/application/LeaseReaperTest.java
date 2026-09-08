@@ -28,6 +28,8 @@ import static org.mockito.Mockito.when;
  */
 class LeaseReaperTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private TaskInstanceRepository instances;
     private SandboxCoordinator coordinator;
     private EventPublisher events;
@@ -47,7 +49,7 @@ class LeaseReaperTest {
         reaper = new LeaseReaper(instances, coordinator, events, txManager, "5m", "10m");
 
         instanceId = UUID.randomUUID();
-        instance = new TaskInstanceEntity(instanceId, "student-1", UUID.randomUUID(), "RUNNING", null);
+        instance = new TaskInstanceEntity(instanceId, TENANT, "student-1", UUID.randomUUID(), "RUNNING", null);
     }
 
     @Test
@@ -117,7 +119,7 @@ class LeaseReaperTest {
         // PROVISIONING 兜底（P1-2）：expiresAt 为 NULL 扫不到到期回收，超 provision-timeout
         // 一律置 BLOCKED 并幂等销毁沙箱，防止容器泄漏
         TaskInstanceEntity stuck = new TaskInstanceEntity(
-                UUID.randomUUID(), "student-1", UUID.randomUUID(), "PROVISIONING", null);
+                UUID.randomUUID(), TENANT, "student-1", UUID.randomUUID(), "PROVISIONING", null);
         org.springframework.test.util.ReflectionTestUtils.setField(
                 stuck, "createdAt", Instant.now().minus(Duration.ofMinutes(20)));
         when(instances.findByStatusAndCreatedAtBefore(eq("PROVISIONING"), any()))

@@ -26,6 +26,8 @@ import static org.mockito.Mockito.when;
  */
 class QaTurnRecoveryServiceTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private QaTurnRepository turns;
     private QaTurnEventRegistry registry;
     private QaTurnCompleter completer;
@@ -49,7 +51,7 @@ class QaTurnRecoveryServiceTest {
     }
 
     private QaTurnEntity runningTurn() {
-        return new QaTurnEntity(UUID.randomUUID(), UUID.randomUUID(), "cmd-1", null,
+        return new QaTurnEntity(UUID.randomUUID(), TENANT, UUID.randomUUID(), "cmd-1", null,
                 "问题", QaPolicy.VERSION);
     }
 

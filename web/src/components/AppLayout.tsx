@@ -1,9 +1,9 @@
 import { Link, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 
-/** 全局壳：按角色渲染导航 + 当前用户/登出。 */
+/** 全局壳：按角色渲染导航 + 工作空间切换（ADR-003）+ 当前用户/登出。 */
 export function AppLayout() {
-  const { user, hasRole, logout } = useAuth();
+  const { user, hasRole, hasWorkspaceRole, currentTenant, switchTenant, logout } = useAuth();
   const navigate = useNavigate();
 
   const onLogout = async () => {
@@ -33,7 +33,26 @@ export function AppLayout() {
         {hasRole('INSTRUCTOR', 'PLATFORM_ADMIN') && (
           <Link to="/admin/instances" style={linkStyle}>实例观察</Link>
         )}
+        {hasRole('PLATFORM_ADMIN') && (
+          <Link to="/admin/tenants" style={linkStyle}>租户管理</Link>
+        )}
+        {(hasRole('PLATFORM_ADMIN') || hasWorkspaceRole('TENANT_ADMIN', 'PERSONAL_OWNER')) && (
+          <Link to="/tenant/members" style={linkStyle}>成员管理</Link>
+        )}
         <span style={{ flex: 1 }} />
+        {(user?.workspaces.length ?? 0) > 1 && currentTenant && (
+          <select
+            className="btn"
+            style={{ fontFamily: 'var(--mono)', fontSize: 11 }}
+            title="切换工作空间"
+            value={currentTenant.tenantId}
+            onChange={(e) => switchTenant(e.target.value)}
+          >
+            {user!.workspaces.map((w) => (
+              <option key={w.tenantId} value={w.tenantId}>{w.name}</option>
+            ))}
+          </select>
+        )}
         <span className="muted" style={{ fontSize: 11 }}>
           {user?.displayName} · {user?.role}
         </span>

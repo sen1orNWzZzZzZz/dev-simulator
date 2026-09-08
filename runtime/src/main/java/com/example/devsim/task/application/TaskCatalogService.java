@@ -17,14 +17,25 @@ public class TaskCatalogService {
 
     private final TaskReleaseRepository releases;
     private final TaskYamlLoader loader;
+    private final com.example.devsim.tenant.application.TenantService tenantService;
 
-    public TaskCatalogService(TaskReleaseRepository releases, TaskYamlLoader loader) {
+    public TaskCatalogService(TaskReleaseRepository releases, TaskYamlLoader loader,
+                              com.example.devsim.tenant.application.TenantService tenantService) {
         this.releases = releases;
         this.loader = loader;
+        this.tenantService = tenantService;
     }
 
+    /** ADR-003 §10：目录 = 平台公共任务 + 当前工作空间租户任务（匿名仅平台）。 */
     public List<CatalogEntry> publishedCatalog() {
-        return releases.findByStatusOrderByPublishedAtDesc("PUBLISHED").stream()
+        java.util.List<java.util.UUID> visibleTenants = new java.util.ArrayList<>();
+        visibleTenants.add(tenantService.platformTenantId());
+        var ctx = com.example.devsim.tenant.application.TenantContext.current();
+        if (ctx != null && !visibleTenants.contains(ctx.tenantId())) {
+            visibleTenants.add(ctx.tenantId());
+        }
+        return releases.findByStatusAndTenantIdInOrderByPublishedAtDesc("PUBLISHED", visibleTenants)
+                .stream()
                 .map(this::toEntry)
                 .toList();
     }

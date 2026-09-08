@@ -86,7 +86,8 @@ public class InstanceProvisioner {
             String packageDir = definitions.findById(release.getTaskDefinitionId())
                     .map(d -> d.getPackageDir()).orElse(null);
 
-            SandboxHandle handle = sandboxCoordinator.provision(instanceId, toProvisionRequest(instanceId, def, packageDir));
+            SandboxHandle handle = sandboxCoordinator.provision(instanceId, instance.getTenantId(),
+                    toProvisionRequest(instanceId, def, packageDir));
 
             // P2 竞态修复：Docker 调用期间用户可能已 terminate——落库前重查状态，
             // 不再是 PROVISIONING 就立即销毁刚建好的沙箱并放弃（避免"终止了又复活"+容器泄漏）。
@@ -107,7 +108,8 @@ public class InstanceProvisioner {
             unlockRootSteps(instanceId, def);
             events.publish("task_instance", instanceId, "sandbox-status", Map.of("status", "RUNNING"));
             // ADR-002 D5：沙箱就绪进入操作时间线（答疑可据此区分"还没开始操作"与"操作缺失"）
-            activity.record(instanceId, instance.getUserId(), null, "sandbox.started",
+            activity.record(instance.getTenantId(), instanceId, instance.getUserId(), null,
+                    "sandbox.started",
                     ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
             log.info("Instance {} RUNNING", instanceId);
         } catch (Exception e) {

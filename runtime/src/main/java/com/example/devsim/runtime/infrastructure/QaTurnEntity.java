@@ -28,6 +28,10 @@ public class QaTurnEntity {
     @Id
     private UUID id;
 
+    /** ADR-003：冗余自 qa_session。 */
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId;
+
     @Column(name = "qa_session_id", nullable = false)
     private UUID qaSessionId;
 
@@ -111,9 +115,10 @@ public class QaTurnEntity {
     protected QaTurnEntity() {
     }
 
-    public QaTurnEntity(UUID id, UUID qaSessionId, String commandId, String stepKey,
+    public QaTurnEntity(UUID id, UUID tenantId, UUID qaSessionId, String commandId, String stepKey,
                         String userMessage, String policyVersion) {
         this.id = id;
+        this.tenantId = tenantId;
         this.qaSessionId = qaSessionId;
         this.commandId = commandId;
         this.stepKey = stepKey;
@@ -123,6 +128,7 @@ public class QaTurnEntity {
     }
 
     public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
     public UUID getQaSessionId() { return qaSessionId; }
     public String getCommandId() { return commandId; }
     public String getStepKey() { return stepKey; }

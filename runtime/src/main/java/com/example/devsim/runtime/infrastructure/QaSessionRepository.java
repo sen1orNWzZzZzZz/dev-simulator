@@ -22,13 +22,14 @@ public interface QaSessionRepository extends JpaRepository<QaSessionEntity, UUID
     @Modifying
     @Query(value = """
             insert into qa_session
-                (id, user_id, task_instance_id, task_release_id, task_release_digest,
+                (id, tenant_id, user_id, task_instance_id, task_release_id, task_release_digest,
                  harness_session_id, agent_policy_version, status, created_at, lock_version)
-            values (:id, :userId, :taskInstanceId, :taskReleaseId, :taskReleaseDigest,
+            values (:id, :tenantId, :userId, :taskInstanceId, :taskReleaseId, :taskReleaseDigest,
                     :harnessSessionId, :agentPolicyVersion, 'ACTIVE', now(), 0)
             on conflict (user_id, task_instance_id, agent_policy_version) do nothing
             """, nativeQuery = true)
     int insertIgnore(@Param("id") UUID id,
+                     @Param("tenantId") UUID tenantId,
                      @Param("userId") String userId,
                      @Param("taskInstanceId") UUID taskInstanceId,
                      @Param("taskReleaseId") UUID taskReleaseId,

@@ -115,6 +115,8 @@ public class CheckEngine {
             // 不暴露存在性：对他人实例统一 404
             throw ApiException.notFound("CHECK_NOT_FOUND", "Execution not found: " + executionId);
         }
+        // ADR-003：观察角色同样不得跨租户（平台管理员豁免）
+        TaskRuntimeService.assertTenantVisible(instance);
         boolean canSeePayload = observer;
         List<EvidenceEntity> ev = evidence.findByCheckExecutionId(executionId);
         return new CheckExecutionDetail(toResultView(row), ev.stream()

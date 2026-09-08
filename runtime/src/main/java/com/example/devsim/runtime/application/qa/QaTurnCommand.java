@@ -87,7 +87,8 @@ public class QaTurnCommand {
                 });
 
         QaTurnEntity turn = new QaTurnEntity(
-                UUID.randomUUID(), session.getId(), commandId, stepKey, message, QaPolicy.VERSION);
+                UUID.randomUUID(), session.getTenantId(), session.getId(), commandId, stepKey,
+                message, QaPolicy.VERSION);
         // scoped token 与轮次同事务生效（P3：sidecar 回调网关的唯一凭据）
         String scopedToken = scopedTokens.issue(turn);
         try {
@@ -108,6 +109,7 @@ public class QaTurnCommand {
         if (userId != null && !instance.getUserId().equals(userId)) {
             throw ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance not found: " + instanceId);
         }
+        com.example.devsim.runtime.application.TaskRuntimeService.assertTenantVisible(instance);
         return instance;
     }
 

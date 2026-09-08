@@ -131,7 +131,7 @@ public class QaContextGatewayService {
         String resourceScope = "instance:" + scope.taskInstanceId()
                 + (stepKey == null ? "" : " step:" + stepKey);
         Integer resultSize = result == null ? null : writeJson(result).length();
-        audit.save(new QaToolAuditEntity(UUID.randomUUID(), scope.turnId(), tool,
+        audit.save(new QaToolAuditEntity(UUID.randomUUID(), scope.tenantId(), scope.turnId(), tool,
                 QaScopedTokenService.sha256(writeJson(args == null ? Map.of() : args)),
                 resourceScope, resultSize, decision, latencyMs));
         // tool-summary 事件与审计行同刻产生（audit↔event 原子一致）

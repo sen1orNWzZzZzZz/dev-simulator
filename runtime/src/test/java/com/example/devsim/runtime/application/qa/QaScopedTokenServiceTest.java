@@ -21,6 +21,8 @@ import static org.mockito.Mockito.when;
 /** QaScopedTokenService：签发/解析往返、终态吊销、过期拒绝、只存 hash。 */
 class QaScopedTokenServiceTest {
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private QaTurnRepository turns;
     private QaScopedTokenService service;
     private QaTurnEntity turn;
@@ -31,8 +33,8 @@ class QaScopedTokenServiceTest {
         turns = mock(QaTurnRepository.class);
         QaSessionRepository sessions = mock(QaSessionRepository.class);
         service = new QaScopedTokenService(turns, sessions, Duration.ofMinutes(10));
-        turn = new QaTurnEntity(UUID.randomUUID(), UUID.randomUUID(), "cmd-1", null, "问", QaPolicy.VERSION);
-        session = new QaSessionEntity(turn.getQaSessionId(), "student-1", UUID.randomUUID(),
+        turn = new QaTurnEntity(UUID.randomUUID(), TENANT, UUID.randomUUID(), "cmd-1", null, "问", QaPolicy.VERSION);
+        session = new QaSessionEntity(turn.getQaSessionId(), TENANT, "student-1", UUID.randomUUID(),
                 UUID.randomUUID(), "digest-1", UUID.randomUUID(), QaPolicy.VERSION);
         when(turns.findByScopedTokenHash(anyString())).thenAnswer(inv ->
                 inv.getArgument(0).equals(turn.getScopedTokenHash())

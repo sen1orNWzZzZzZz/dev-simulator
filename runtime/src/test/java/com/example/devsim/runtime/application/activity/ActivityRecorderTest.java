@@ -28,19 +28,21 @@ class ActivityRecorderTest {
     private TaskActivityEventRepository events;
     private ActivityRecorder recorder;
 
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private final UUID instanceId = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
         events = mock(TaskActivityEventRepository.class);
         recorder = new ActivityRecorder(events, new ActivityRedactor("test-key"), new ObjectMapper());
-        when(events.insertIgnore(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(events.insertIgnore(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(1);
     }
 
     @Test
     void platformRecordSavesEntityWithSanitizedPayload() {
-        recorder.record(instanceId, "student-1", "step-one", "check.requested",
+        recorder.record(TENANT, instanceId, "student-1", "step-one", "check.requested",
                 ActivityRecorder.SOURCE_CHECK_ENGINE, ActivityRecorder.TRUST_PLATFORM,
                 Map.of("commandId", "cmd-1", "note", "[31mred[0m"));
 
@@ -55,9 +57,9 @@ class ActivityRecorderTest {
 
     @Test
     void uiRecordUsesClientEventIdAndInsertIgnore() {
-        recorder.recordUi(instanceId, "student-1", "step-one", "step.selected", "client-evt-1", Map.of());
+        recorder.recordUi(TENANT, instanceId, "student-1", "step-one", "step.selected", "client-evt-1", Map.of());
 
-        verify(events).insertIgnore(any(), eq(instanceId), eq("student-1"), eq("step-one"),
+        verify(events).insertIgnore(any(), eq(TENANT), eq(instanceId), eq("student-1"), eq("step-one"),
                 eq("step.selected"), eq(ActivityRecorder.SOURCE_UI),
                 eq(ActivityRecorder.TRUST_USER_REPORTED), eq("client-evt-1"), anyString(), any());
     }
@@ -67,11 +69,11 @@ class ActivityRecorderTest {
         String line = shellLine("evt-1", "terminal.command.started",
                 ",\"cwdB64\":\"" + b64("/workspace") + "\",\"cmdB64\":\"" + b64("redis-cli ping") + "\"");
 
-        int n = recorder.ingestShellBatch(instanceId, "student-1", line);
+        int n = recorder.ingestShellBatch(TENANT, instanceId, "student-1", line);
 
         assertThat(n).isEqualTo(1);
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
-        verify(events).insertIgnore(any(), eq(instanceId), eq("student-1"), isNull(),
+        verify(events).insertIgnore(any(), eq(TENANT), eq(instanceId), eq("student-1"), isNull(),
                 eq("terminal.command.started"), eq(ActivityRecorder.SOURCE_SHELL_HOOK),
                 eq(ActivityRecorder.TRUST_UNTRUSTED), eq("evt-1"), payload.capture(), any());
         assertThat(payload.getValue()).contains("redis-cli ping").contains("/workspace");
@@ -82,10 +84,10 @@ class ActivityRecorderTest {
         String line = shellLine("evt-2", "terminal.command.started",
                 ",\"cmdB64\":\"" + b64("export TOKEN=supersecret") + "\"");
 
-        recorder.ingestShellBatch(instanceId, "student-1", line);
+        recorder.ingestShellBatch(TENANT, instanceId, "student-1", line);
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
-        verify(events).insertIgnore(any(), any(), any(), any(), any(), any(), any(), eq("evt-2"),
+        verify(events).insertIgnore(any(), any(), any(), any(), any(), any(), any(), any(), eq("evt-2"),
                 payload.capture(), any());
         assertThat(payload.getValue())
                 .contains("\"sensitive\":true").contains("\"commandCategory\":\"export\"")
@@ -99,16 +101,16 @@ class ActivityRecorderTest {
                 + shellLine("evt-3", "mystery.type", "") + "\n"
                 + shellLine("evt-4", "terminal.command.completed", ",\"cmdId\":\"evt-1\",\"exitCode\":0");
 
-        int n = recorder.ingestShellBatch(instanceId, "student-1", jsonl);
+        int n = recorder.ingestShellBatch(TENANT, instanceId, "student-1", jsonl);
 
         assertThat(n).isEqualTo(1); // 只有 completed 那行入库
-        verify(events).insertIgnore(any(), any(), any(), any(),
+        verify(events).insertIgnore(any(), any(), any(), any(), any(),
                 eq("terminal.command.completed"), any(), any(), eq("evt-4"), anyString(), any());
     }
 
     @Test
     void shellBatchNeverTouchesPlainSave() {
-        recorder.ingestShellBatch(instanceId, "student-1", "");
+        recorder.ingestShellBatch(TENANT, instanceId, "student-1", "");
         verify(events, never()).save(any());
     }
 

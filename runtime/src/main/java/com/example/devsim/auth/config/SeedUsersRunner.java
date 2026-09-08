@@ -37,12 +37,15 @@ public class SeedUsersRunner implements ApplicationRunner {
 
     private final AppUserRepository users;
     private final PasswordEncoder passwordEncoder;
+    private final com.example.devsim.tenant.application.TenantService tenantService;
     private final boolean seedEnabled;
 
     public SeedUsersRunner(AppUserRepository users, PasswordEncoder passwordEncoder,
+                           com.example.devsim.tenant.application.TenantService tenantService,
                            @Value("${devsim.auth.seed-users:true}") boolean seedEnabled) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
+        this.tenantService = tenantService;
         this.seedEnabled = seedEnabled;
     }
 
@@ -58,8 +61,11 @@ public class SeedUsersRunner implements ApplicationRunner {
         }
         for (Seed seed : SEEDS) {
             String password = envOrDefault(seed.envKey(), seed.defaultPassword());
-            users.save(new AppUserEntity(UUID.randomUUID(), seed.username(),
+            AppUserEntity user = users.save(new AppUserEntity(UUID.randomUUID(), seed.username(),
                     passwordEncoder.encode(password), seed.role(), seed.displayName()));
+            // ADR-003：每个用户必须拥有个人空间（种子用户在 Flyway 回填之后创建，须显式供给）
+            tenantService.provisionPersonalWorkspace(user,
+                    com.example.devsim.tenant.application.TenantService.mapLegacyRole(seed.role()));
         }
         log.warn("Seeded {} dev users with DEFAULT passwords (override via DEVSIM_SEED_PASSWORD_* env); "
                 + "change before any shared deployment", SEEDS.size());
