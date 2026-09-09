@@ -60,6 +60,18 @@ export function AppLayout() {
           currentTenant?.type !== 'PERSONAL' && (
           <Link to="/tenant/org-units" style={linkStyle}>组织树</Link>
         )}
+        {currentTenant && currentTenant.type !== 'PERSONAL' && (
+          <>
+            <Link to="/learning/assignments" style={linkStyle}>
+              {currentTenant.type === 'EDUCATION' ? '我的作业' : '我的任务'}
+            </Link>
+            {(hasRole('PLATFORM_ADMIN') || hasWorkspaceRole('TENANT_ADMIN', 'COURSE_OWNER', 'INSTRUCTOR')) && (
+              <Link to="/learning/programs" style={linkStyle}>
+                {currentTenant.type === 'EDUCATION' ? '课程管理' : '培训管理'}
+              </Link>
+            )}
+          </>
+        )}
         <span style={{ flex: 1 }} />
         {(user?.workspaces.length ?? 0) > 1 && currentTenant && (
           <select

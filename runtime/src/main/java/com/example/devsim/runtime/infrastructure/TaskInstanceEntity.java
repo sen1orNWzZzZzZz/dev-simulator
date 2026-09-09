@@ -36,6 +36,17 @@ public class TaskInstanceEntity {
     @Column(name = "idempotency_key")
     private String idempotencyKey;
 
+    /** ADR-003 P4（设计文档 §14）：PERSONAL_PRACTICE / COURSE_ASSIGNMENT / EMPLOYEE_TRAINING /
+     *  SKILL_ASSESSMENT / AUTHOR_PREVIEW。 */
+    @Column(name = "usage_purpose", nullable = false)
+    private String usagePurpose = "PERSONAL_PRACTICE";
+
+    @Column(name = "assignment_id")
+    private UUID assignmentId;
+
+    @Column(name = "submission_id")
+    private UUID submissionId;
+
     @Column(name = "started_at")
     private Instant startedAt;
 
@@ -84,6 +95,17 @@ public class TaskInstanceEntity {
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getCreatedAt() { return createdAt; }
     public boolean isLeaseWarningSent() { return leaseWarningSent; }
+    public String getUsagePurpose() { return usagePurpose; }
+    public UUID getAssignmentId() { return assignmentId; }
+    public UUID getSubmissionId() { return submissionId; }
+
+    /** ADR-003 P4：绑定教学上下文（assignment/submission 必须与实例同租户，服务层保证）。 */
+    public void attachTeachingContext(String usagePurpose, UUID assignmentId, UUID submissionId) {
+        this.usagePurpose = usagePurpose;
+        this.assignmentId = assignmentId;
+        this.submissionId = submissionId;
+        this.updatedAt = Instant.now();
+    }
 
     public void setLeaseWarningSent(boolean leaseWarningSent) {
         this.leaseWarningSent = leaseWarningSent;

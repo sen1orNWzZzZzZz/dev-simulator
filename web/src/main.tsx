@@ -11,6 +11,8 @@ import { CatalogPage } from './pages/CatalogPage';
 import { LabPage } from './pages/LabPage';
 import { TenantMembersPage } from './pages/TenantMembersPage';
 import { OrgUnitsPage } from './pages/OrgUnitsPage';
+import { ProgramsPage } from './pages/learning/ProgramsPage';
+import { MyAssignmentsPage } from './pages/learning/MyAssignmentsPage';
 import { MyTasksPage } from './pages/authoring/MyTasksPage';
 import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
 import { ReleaseReviewPage } from './pages/admin/ReleaseReviewPage';
@@ -37,6 +39,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="/lab/:instanceId" element={<LabPage />} />
               <Route path="/tenant/members" element={<TenantMembersPage />} />
               <Route path="/tenant/org-units" element={<OrgUnitsPage />} />
+              <Route path="/learning/programs" element={<ProgramsPage />} />
+              <Route path="/learning/assignments" element={<MyAssignmentsPage />} />
               <Route path="/authoring/tasks" element={
                 <RequireRole roles={['TASK_AUTHOR']}><MyTasksPage /></RequireRole>
               } />

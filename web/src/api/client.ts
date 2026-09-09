@@ -275,6 +275,63 @@ export const api = {
 
   acceptInvitation: (token: string) =>
     request<null>(`/api/me/invitations/${token}/accept`, { method: 'POST' }),
+
+  /* ---- ADR-003 P4 教学内核（§7 通用模型，学校/企业术语由前端区分） ---- */
+
+  programs: () => request<ProgramView[]>('/api/learning/programs'),
+
+  createProgram: (body: { code: string; name: string; description?: string }) =>
+    request<ProgramView>('/api/learning/programs', { method: 'POST', body: JSON.stringify(body) }),
+
+  offerings: (programId: string) =>
+    request<OfferingView[]>(`/api/learning/programs/${programId}/offerings`),
+
+  createOffering: (programId: string, body: { code: string; name: string }) =>
+    request<OfferingView>(`/api/learning/programs/${programId}/offerings`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  offeringMembers: (offeringId: string) =>
+    request<OfferingMemberView[]>(`/api/learning/offerings/${offeringId}/members`),
+
+  addOfferingMember: (offeringId: string, username: string, role: string) =>
+    request<OfferingMemberView>(`/api/learning/offerings/${offeringId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ username, role }),
+    }),
+
+  assignments: (offeringId: string) =>
+    request<AssignmentView[]>(`/api/learning/offerings/${offeringId}/assignments`),
+
+  createAssignment: (offeringId: string, body: { title: string; releaseId: string;
+                                                 instructions?: string; dueAt?: string; maxScore?: number }) =>
+    request<AssignmentView>(`/api/learning/offerings/${offeringId}/assignments`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  publishAssignment: (assignmentId: string) =>
+    request<AssignmentView>(`/api/learning/assignments/${assignmentId}:publish`, { method: 'POST' }),
+
+  myAssignments: () => request<AssignmentView[]>('/api/learning/assignments:mine'),
+
+  mySubmissions: () => request<SubmissionView[]>('/api/learning/submissions:mine'),
+
+  startAssignment: (assignmentId: string) =>
+    request<SubmissionView>(`/api/learning/assignments/${assignmentId}:start`, { method: 'POST' }),
+
+  submitSubmission: (submissionId: string) =>
+    request<SubmissionView>(`/api/learning/submissions/${submissionId}:submit`, { method: 'POST' }),
+
+  submissionsOf: (assignmentId: string) =>
+    request<SubmissionView[]>(`/api/learning/assignments/${assignmentId}/submissions`),
+
+  gradeSubmission: (submissionId: string, score: number, comment?: string) =>
+    request<SubmissionView>(`/api/learning/submissions/${submissionId}/grade`, {
+      method: 'POST',
+      body: JSON.stringify({ score, comment }),
+    }),
 };
 
 /** GET /api/tenants/current（ADR-003 §11.1-6）。 */
@@ -350,4 +407,54 @@ export interface InvitationView {
   inviteToken: string;
   tenantName: string;
   memberType: string;
+}
+
+/* ---- ADR-003 P4 教学内核 ---- */
+
+export interface ProgramView {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  status: string;
+}
+
+export interface OfferingView {
+  id: string;
+  programId: string;
+  code: string;
+  name: string;
+  status: string;
+  startsOn: string | null;
+  endsOn: string | null;
+}
+
+export interface OfferingMemberView {
+  id: string;
+  userId: string;
+  username: string;
+  role: string;
+  status: string;
+}
+
+export interface AssignmentView {
+  id: string;
+  offeringId: string;
+  title: string;
+  releaseId: string;
+  instructions: string | null;
+  dueAt: string | null;
+  maxScore: number;
+  status: string;
+}
+
+export interface SubmissionView {
+  id: string;
+  assignmentId: string;
+  userId: string;
+  username: string;
+  taskInstanceId: string | null;
+  status: string;
+  submittedAt: string | null;
+  grade: { score: number; comment: string | null; gradedAt: string } | null;
 }

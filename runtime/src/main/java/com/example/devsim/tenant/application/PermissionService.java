@@ -28,6 +28,7 @@ public class PermissionService {
     public static final String ORG_MANAGE = "ORG_MANAGE";
     public static final String PROFILE_VIEW = "PROFILE_VIEW";
     public static final String PROFILE_MANAGE = "PROFILE_MANAGE";
+    public static final String COURSE_MANAGE = "COURSE_MANAGE";
     public static final String TENANT_MANAGE = "TENANT_MANAGE";
     public static final String CAPABILITY_MANAGE = "CAPABILITY_MANAGE";
     public static final String AUDIT_VIEW = "AUDIT_VIEW";
