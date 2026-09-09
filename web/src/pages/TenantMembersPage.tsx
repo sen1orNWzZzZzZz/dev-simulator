@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type MemberView } from '../api/client';
+import { api, type ImportCsvResult, type MemberView } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 
 /**
@@ -20,6 +20,12 @@ export function TenantMembersPage() {
   const [password, setPassword] = useState('');
   const [roleCode, setRoleCode] = useState('LEARNER');
   const [formError, setFormError] = useState<string | null>(null);
+  const [inviteUsername, setInviteUsername] = useState('');
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [csv, setCsv] = useState('');
+  const [importResult, setImportResult] = useState<ImportCsvResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ['tenantMembers', currentTenant?.tenantId] });
@@ -42,6 +48,36 @@ export function TenantMembersPage() {
   const statusMutation = useMutation({
     mutationFn: ({ membershipId, status }: { membershipId: string; status: string }) =>
       api.updateTenantMember(membershipId, status),
+    onSuccess: invalidate,
+  });
+
+  const inviteMutation = useMutation({
+    mutationFn: () => api.inviteMember({
+      username: inviteUsername.trim(),
+      memberType: currentTenant?.type === 'EDUCATION' ? 'STUDENT' : 'EMPLOYEE',
+      roleCodes: [roleCode],
+    }),
+    onSuccess: (view) => {
+      setInviteToken(view.inviteToken);
+      setInviteUsername(''); setInviteError(null);
+      invalidate();
+    },
+    onError: (e) => { setInviteToken(null); setInviteError((e as Error).message); },
+  });
+
+  const importMutation = useMutation({
+    mutationFn: () => api.importMembersCsv(csv),
+    onSuccess: (result) => { setImportResult(result); setImportError(null); invalidate(); },
+    onError: (e) => { setImportResult(null); setImportError((e as Error).message); },
+  });
+
+  const graduateMutation = useMutation({
+    mutationFn: (membershipId: string) => api.graduateMember(membershipId),
+    onSuccess: invalidate,
+  });
+
+  const leaveMutation = useMutation({
+    mutationFn: (membershipId: string) => api.leaveMember(membershipId),
     onSuccess: invalidate,
   });
 
@@ -87,6 +123,56 @@ export function TenantMembersPage() {
         {formError && <div style={{ color: 'var(--blocked)', fontSize: 11 }}>{formError}</div>}
       </div>
 
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="muted" style={{ fontSize: 11 }}>
+          邀请已有账号（生成一次性令牌，带外交付给对方在「我的工作空间」处接受）
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input style={inputStyle} placeholder="用户名" value={inviteUsername}
+                 onChange={(e) => setInviteUsername(e.target.value)} />
+          <button className="btn" disabled={inviteMutation.isPending || !inviteUsername.trim()}
+                  onClick={() => inviteMutation.mutate()}>
+            生成邀请
+          </button>
+        </div>
+        {inviteToken && (
+          <div style={{ fontSize: 11, fontFamily: 'var(--mono)', wordBreak: 'break-all' }}>
+            令牌：<span style={{ color: 'var(--pass)' }}>{inviteToken}</span>
+          </div>
+        )}
+        {inviteError && <div style={{ color: 'var(--blocked)', fontSize: 11 }}>{inviteError}</div>}
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="muted" style={{ fontSize: 11 }}>
+          CSV 批量导入：username,显示名,初始密码,成员类型,角色1|角色2,工号/学号,组织编码（已是成员的行自动跳过）
+        </div>
+        <textarea style={{ ...inputStyle, minHeight: 90, resize: 'vertical' }} value={csv}
+                  placeholder={'stu-01,张三,password-1,STUDENT,LEARNER,S2026001,se2101'}
+                  onChange={(e) => setCsv(e.target.value)} />
+        <div>
+          <button className="btn" disabled={importMutation.isPending || !csv.trim()}
+                  onClick={() => importMutation.mutate()}>
+            导入
+          </button>
+        </div>
+        {importResult && (
+          <div style={{ fontSize: 11 }}>
+            <span style={{ color: 'var(--pass)' }}>成功 {importResult.succeeded}</span>
+            <span className="muted"> · 跳过（已是成员）{importResult.skipped}</span>
+            {importResult.errors.length > 0 && (
+              <span style={{ color: 'var(--blocked)' }}> · 失败 {importResult.errors.length}</span>
+            )}
+            {importResult.errors.map((err) => (
+              <div key={err.line} style={{ color: 'var(--blocked)', fontFamily: 'var(--mono)' }}>
+                第 {err.line} 行 {err.username}：{err.error}
+              </div>
+            ))}
+          </div>
+        )}
+        {importError && <div style={{ color: 'var(--blocked)', fontSize: 11 }}>{importError}</div>}
+      </div>
+
       <div className="card">
         {isLoading && <div className="muted" style={{ fontSize: 12 }}>加载中…</div>}
         {error && <div style={{ color: 'var(--blocked)', fontSize: 12 }}>{(error as Error).message}</div>}
@@ -112,16 +198,28 @@ export function TenantMembersPage() {
                   <td style={{ padding: '6px 8px', color: m.status === 'ACTIVE' ? 'var(--pass)' : 'var(--blocked)' }}>
                     {m.status}
                   </td>
-                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>
+                  <td style={{ padding: '6px 8px', textAlign: 'right', display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
                     {m.status === 'ACTIVE' ? (
                       <button className="btn" disabled={statusMutation.isPending}
                               onClick={() => statusMutation.mutate({ membershipId: m.membershipId, status: 'SUSPENDED' })}>
                         停用
                       </button>
-                    ) : (
+                    ) : m.status === 'SUSPENDED' ? (
                       <button className="btn" disabled={statusMutation.isPending}
                               onClick={() => statusMutation.mutate({ membershipId: m.membershipId, status: 'ACTIVE' })}>
                         启用
+                      </button>
+                    ) : null}
+                    {m.memberType === 'STUDENT' && m.status === 'ACTIVE' && (
+                      <button className="btn" disabled={graduateMutation.isPending}
+                              onClick={() => graduateMutation.mutate(m.membershipId)}>
+                        毕业
+                      </button>
+                    )}
+                    {m.memberType === 'EMPLOYEE' && m.status === 'ACTIVE' && (
+                      <button className="btn" disabled={leaveMutation.isPending}
+                              onClick={() => leaveMutation.mutate(m.membershipId)}>
+                        离职
                       </button>
                     )}
                   </td>

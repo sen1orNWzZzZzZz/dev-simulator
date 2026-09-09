@@ -10,6 +10,7 @@ import { RegisterPage } from './pages/RegisterPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { LabPage } from './pages/LabPage';
 import { TenantMembersPage } from './pages/TenantMembersPage';
+import { OrgUnitsPage } from './pages/OrgUnitsPage';
 import { MyTasksPage } from './pages/authoring/MyTasksPage';
 import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
 import { ReleaseReviewPage } from './pages/admin/ReleaseReviewPage';
@@ -35,6 +36,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/lab/:instanceId" element={<LabPage />} />
               <Route path="/tenant/members" element={<TenantMembersPage />} />
+              <Route path="/tenant/org-units" element={<OrgUnitsPage />} />
               <Route path="/authoring/tasks" element={
                 <RequireRole roles={['TASK_AUTHOR']}><MyTasksPage /></RequireRole>
               } />

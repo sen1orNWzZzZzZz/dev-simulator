@@ -1,10 +1,27 @@
 import { Link, Outlet, useNavigate } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 
 /** 全局壳：按角色渲染导航 + 工作空间切换（ADR-003）+ 当前用户/登出。 */
 export function AppLayout() {
   const { user, hasRole, hasWorkspaceRole, currentTenant, switchTenant, logout } = useAuth();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  // ADR-003 P3：待接受的邀请横幅（令牌随查询返回，接受后刷新工作空间列表）
+  const { data: invitations } = useQuery({
+    queryKey: ['myInvitations'],
+    queryFn: api.myInvitations,
+  });
+  const acceptMutation = useMutation({
+    mutationFn: (token: string) => api.acceptInvitation(token),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['myInvitations'] });
+      queryClient.invalidateQueries({ queryKey: ['me'] });
+      location.reload();  // 工作空间列表在 useAuth 首载时拉取，接受后需刷新
+    },
+  });
 
   const onLogout = async () => {
     await logout();
@@ -39,6 +56,10 @@ export function AppLayout() {
         {(hasRole('PLATFORM_ADMIN') || hasWorkspaceRole('TENANT_ADMIN', 'PERSONAL_OWNER')) && (
           <Link to="/tenant/members" style={linkStyle}>成员管理</Link>
         )}
+        {(hasRole('PLATFORM_ADMIN') || hasWorkspaceRole('TENANT_ADMIN')) &&
+          currentTenant?.type !== 'PERSONAL' && (
+          <Link to="/tenant/org-units" style={linkStyle}>组织树</Link>
+        )}
         <span style={{ flex: 1 }} />
         {(user?.workspaces.length ?? 0) > 1 && currentTenant && (
           <select
@@ -58,6 +79,23 @@ export function AppLayout() {
         </span>
         <button className="btn" onClick={onLogout}>登出</button>
       </nav>
+      {(invitations ?? []).length > 0 && (
+        <div style={{
+          padding: '8px 24px', fontSize: 12, display: 'flex', gap: 12, alignItems: 'center',
+          background: 'var(--panel2)', borderBottom: '1px solid var(--border)', flexShrink: 0,
+        }}>
+          {invitations!.map((inv) => (
+            <span key={inv.membershipId}>
+              邀请你加入「{inv.tenantName}」（{inv.memberType}）
+              <button className="btn btn-primary" style={{ marginLeft: 8 }}
+                      disabled={acceptMutation.isPending}
+                      onClick={() => acceptMutation.mutate(inv.inviteToken)}>
+                接受
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div style={{ flex: 1, overflow: 'auto' }}>
         <Outlet />
       </div>

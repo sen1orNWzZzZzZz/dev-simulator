@@ -33,6 +33,16 @@ public class MembershipEntity {
     @Column(name = "invited_by")
     private UUID invitedBy;
 
+    /** 邀请流（ADR-003 P3）：接受邀请的令牌；接受后置空并落 activated_at。 */
+    @Column(name = "invite_token")
+    private String inviteToken;
+
+    @Column(name = "invited_at")
+    private Instant invitedAt;
+
+    @Column(name = "activated_at")
+    private Instant activatedAt;
+
     @Column(name = "joined_at")
     private Instant joinedAt;
 
@@ -62,6 +72,31 @@ public class MembershipEntity {
     public UUID getUserId() { return userId; }
     public String getMemberType() { return memberType; }
     public String getStatus() { return status; }
+    public UUID getInvitedBy() { return invitedBy; }
+    public String getInviteToken() { return inviteToken; }
+    public Instant getJoinedAt() { return joinedAt; }
+
+    /** 置为邀请中：INVITED + 令牌；被邀请人接受前无法解析该工作空间（resolveContext 要 ACTIVE）。 */
+    public void markInvited(String token, UUID invitedByUserId) {
+        this.status = "INVITED";
+        this.inviteToken = token;
+        this.invitedBy = invitedByUserId;
+        this.invitedAt = Instant.now();
+        this.joinedAt = null;
+        this.updatedAt = Instant.now();
+    }
+
+    /** 接受邀请：INVITED → ACTIVE，令牌一次性作废。 */
+    public void acceptInvitation() {
+        if (!"INVITED".equals(status)) {
+            throw new IllegalStateException("membership not in INVITED: " + status);
+        }
+        this.status = "ACTIVE";
+        this.inviteToken = null;
+        this.activatedAt = Instant.now();
+        this.joinedAt = Instant.now();
+        this.updatedAt = Instant.now();
+    }
 
     public void setStatus(String status) {
         this.status = status;

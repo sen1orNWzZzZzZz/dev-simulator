@@ -212,6 +212,69 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ capabilities }),
     }),
+
+  /* ---- ADR-003 P3 组织树 / 档案 / 邀请 / 导入 / 生命周期 ---- */
+
+  orgUnits: () => request<OrgUnitView[]>('/api/tenants/current/org-units'),
+
+  createOrgUnit: (body: { type: string; code: string; name: string; parentId?: string; sortOrder?: number }) =>
+    request<OrgUnitView>('/api/tenants/current/org-units', { method: 'POST', body: JSON.stringify(body) }),
+
+  updateOrgUnit: (unitId: string, body: { name?: string; sortOrder?: number; status?: string }) =>
+    request<OrgUnitView>(`/api/tenants/current/org-units/${unitId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  moveOrgUnit: (unitId: string, parentId: string | null) =>
+    request<OrgUnitView>(`/api/tenants/current/org-units/${unitId}:move`, {
+      method: 'POST',
+      body: JSON.stringify({ parentId }),
+    }),
+
+  profileOf: (membershipId: string) =>
+    request<ProfileView | null>(`/api/tenants/current/profiles/${membershipId}`),
+
+  createProfile: (kind: 'employee' | 'student' | 'teacher', body: Record<string, unknown>) =>
+    request<ProfileView>(`/api/tenants/current/profiles/${kind}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  transferMember: (membershipId: string, orgUnitId: string, reason?: string) =>
+    request<null>(`/api/tenants/current/profiles/${membershipId}:transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ orgUnitId, reason }),
+    }),
+
+  inviteMember: (body: { username: string; memberType?: string; roleCodes: string[] }) =>
+    request<InviteView>('/api/tenants/current/members:invite', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  importMembersCsv: (csv: string) =>
+    request<ImportCsvResult>('/api/tenants/current/members:import', {
+      method: 'POST',
+      body: JSON.stringify({ csv }),
+    }),
+
+  graduateMember: (membershipId: string, reason?: string) =>
+    request<null>(`/api/tenants/current/members/${membershipId}:graduate`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  leaveMember: (membershipId: string, reason?: string) =>
+    request<null>(`/api/tenants/current/members/${membershipId}:leave`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  myInvitations: () => request<InvitationView[]>('/api/me/invitations'),
+
+  acceptInvitation: (token: string) =>
+    request<null>(`/api/me/invitations/${token}/accept`, { method: 'POST' }),
 };
 
 /** GET /api/tenants/current（ADR-003 §11.1-6）。 */
@@ -240,4 +303,51 @@ export interface TenantView {
   name: string;
   type: string;
   status: string;
+}
+
+/** ADR-003 P3 组织树节点（平铺，按 parentId 组装）。 */
+export interface OrgUnitView {
+  id: string;
+  parentId: string | null;
+  type: string;
+  code: string;
+  name: string;
+  path: string;
+  sortOrder: number;
+  status: string;
+}
+
+/** ADR-003 P3 档案统一视图（空字段按类型省略）。 */
+export interface ProfileView {
+  profileId: string;
+  membershipId: string;
+  profileType: string;
+  no: string;
+  primaryOrgUnitId: string | null;
+  collegeOrgUnitId: string | null;
+  administrativeClassId: string | null;
+  positionOrTitle: string | null;
+  jobLevelOrEmploymentType: string | null;
+  enrollmentYear: number | null;
+  educationLevel: string | null;
+  status: string;
+}
+
+export interface InviteView {
+  membershipId: string;
+  username: string;
+  inviteToken: string;
+}
+
+export interface ImportCsvResult {
+  succeeded: number;
+  skipped: number;
+  errors: { line: number; username: string; error: string }[];
+}
+
+export interface InvitationView {
+  membershipId: string;
+  inviteToken: string;
+  tenantName: string;
+  memberType: string;
 }

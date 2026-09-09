@@ -14,4 +14,7 @@ public interface MembershipRepository extends JpaRepository<MembershipEntity, UU
     List<MembershipEntity> findByUserIdAndStatus(UUID userId, String status);
 
     List<MembershipEntity> findByTenantId(UUID tenantId);
+
+    /** 邀请接受（ADR-003 P3）：令牌一次性，接受后置空。 */
+    Optional<MembershipEntity> findByInviteToken(String inviteToken);
 }

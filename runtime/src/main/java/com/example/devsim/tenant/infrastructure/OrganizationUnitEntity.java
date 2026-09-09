@@ -51,6 +51,18 @@ public class OrganizationUnitEntity {
     protected OrganizationUnitEntity() {
     }
 
+    public OrganizationUnitEntity(UUID id, UUID tenantId, UUID parentId, String type,
+                                  String code, String name, String path, int sortOrder) {
+        this.id = id;
+        this.tenantId = tenantId;
+        this.parentId = parentId;
+        this.type = type;
+        this.code = code;
+        this.name = name;
+        this.path = path;
+        this.sortOrder = sortOrder;
+    }
+
     public UUID getId() { return id; }
     public UUID getTenantId() { return tenantId; }
     public UUID getParentId() { return parentId; }
@@ -58,4 +70,28 @@ public class OrganizationUnitEntity {
     public String getCode() { return code; }
     public String getName() { return name; }
     public String getPath() { return path; }
+    public int getSortOrder() { return sortOrder; }
+    public String getStatus() { return status; }
+
+    public void rename(String name) {
+        this.name = name;
+        this.updatedAt = Instant.now();
+    }
+
+    public void setSortOrder(int sortOrder) {
+        this.sortOrder = sortOrder;
+        this.updatedAt = Instant.now();
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+        this.updatedAt = Instant.now();
+    }
+
+    /** 移动到新的父节点（path 由 OrgUnitService 重算，含全部子孙）。 */
+    public void moveTo(UUID parentId, String path) {
+        this.parentId = parentId;
+        this.path = path;
+        this.updatedAt = Instant.now();
+    }
 }
