@@ -13,6 +13,12 @@ spring:
     open-in-view: false
   flyway:
     enabled: true
+  servlet:
+    multipart:
+      # BE-003 评审整改：任务包上传显式大小上限（Spring 默认 1MB/10MB 会误拒合法 ZIP；
+      # 解压侧另有 SecureZipExtractor 单文件 16MiB / 总量 128MiB 的防 ZIP 炸弹限制）
+      max-file-size: ${DEVSIM_UPLOAD_MAX_FILE_SIZE:64MB}
+      max-request-size: ${DEVSIM_UPLOAD_MAX_REQUEST_SIZE:64MB}
 
 server:
   port: ${DEVSIM_PORT:18090}
