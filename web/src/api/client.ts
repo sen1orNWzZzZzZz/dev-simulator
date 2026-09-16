@@ -305,7 +305,10 @@ export const api = {
     request<AssignmentView[]>(`/api/learning/offerings/${offeringId}/assignments`),
 
   createAssignment: (offeringId: string, body: { title: string; releaseId: string;
-                                                 instructions?: string; dueAt?: string; maxScore?: number }) =>
+                                                 instructions?: string; availableAt?: string;
+                                                 dueAt?: string; lateUntil?: string; maxScore?: number;
+                                                 attemptLimit?: number;
+                                                 submitPolicy?: 'REQUIRE_COMPLETED' | 'ALLOW_INCOMPLETE' }) =>
     request<AssignmentView>(`/api/learning/offerings/${offeringId}/assignments`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -318,8 +321,11 @@ export const api = {
 
   mySubmissions: () => request<SubmissionView[]>('/api/learning/submissions:mine'),
 
+  /** Epic 0：客户端生成幂等键——双击/断网重试不重复创建 Attempt 实例。 */
   startAssignment: (assignmentId: string) =>
-    request<SubmissionView>(`/api/learning/assignments/${assignmentId}:start`, { method: 'POST' }),
+    request<SubmissionView>(
+      `/api/learning/assignments/${assignmentId}:start?idempotencyKey=${crypto.randomUUID()}`,
+      { method: 'POST' }),
 
   submitSubmission: (submissionId: string) =>
     request<SubmissionView>(`/api/learning/submissions/${submissionId}:submit`, { method: 'POST' }),
@@ -443,8 +449,12 @@ export interface AssignmentView {
   title: string;
   releaseId: string;
   instructions: string | null;
+  availableAt: string | null;
   dueAt: string | null;
+  lateUntil: string | null;
   maxScore: number;
+  attemptLimit: number;
+  submitPolicy: 'REQUIRE_COMPLETED' | 'ALLOW_INCOMPLETE';
   status: string;
 }
 
@@ -455,6 +465,7 @@ export interface SubmissionView {
   username: string;
   taskInstanceId: string | null;
   status: string;
+  late: boolean;
   submittedAt: string | null;
   grade: { score: number; comment: string | null; gradedAt: string } | null;
 }

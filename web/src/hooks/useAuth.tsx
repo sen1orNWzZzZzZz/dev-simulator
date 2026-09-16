@@ -1,7 +1,9 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { fetchMe, login as apiLogin, logout as apiLogout, type Role, type UserView, type WorkspaceView } from '../api/auth';
 import { getTenant, getToken, setTenant } from '../api/client';
+import { defaultHomeFor } from '../app/workspaceHome';
 
 interface AuthContextValue {
   user: UserView | null;
@@ -30,6 +32,7 @@ const AuthContext = createContext<AuthContextValue>({
 /** 会话上下文：token 存在时拉 /me 恢复会话；角色判断前后端双保险的前端半边。 */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const { data: user, isLoading } = useQuery({
     queryKey: ['me'],
     queryFn: fetchMe,
@@ -50,10 +53,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading: !!getToken() && isLoading,
     currentTenant,
     switchTenant: (tenantId) => {
-      if (!workspaces.some((w) => w.tenantId === tenantId)) return;
+      const target = workspaces.find((w) => w.tenantId === tenantId);
+      if (!target) return;
       setTenant(tenantId);
-      // 租户是数据可见性的维度：切换后全部缓存作废重新拉取
+      // 租户是数据可见性的维度：先取消进行中的旧租户查询（避免迟到响应写入
+      // 新租户缓存），再全量作废；最后离开可能失效的路由回到新空间默认首页。
+      void queryClient.cancelQueries();
       queryClient.clear();
+      navigate(defaultHomeFor(target));
     },
     login: async (username, password) => {
       const u = await apiLogin(username, password);

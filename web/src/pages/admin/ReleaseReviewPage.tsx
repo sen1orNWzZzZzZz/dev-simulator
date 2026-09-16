@@ -51,7 +51,11 @@ export function ReleaseReviewPage() {
     </div>;
   }
 
-  const decided = detail.release.status === 'PUBLISHED' || detail.release.status === 'REJECTED';
+  // Epic 0：可执行动作完全由后端 allowedActions 决定（VALIDATING/已决态都不渲染决策按钮）
+  const actions = new Set(detail.release.allowedActions ?? []);
+  const canApprove = actions.has('APPROVE');
+  const canReject = actions.has('REJECT');
+  const validating = detail.release.status === 'VALIDATING';
 
   return (
     <div style={{ maxWidth: 1100, margin: '0 auto', padding: 32, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -149,21 +153,35 @@ export function ReleaseReviewPage() {
         </div>
       </div>
 
-      {!decided && (
+      {validating && (
+        <div className="card" role="status" style={{ borderColor: 'var(--info)' }}>
+          <span style={{ color: 'var(--info)', fontSize: 12 }}>
+            自动校验进行中，校验完成后才能通过或驳回…
+          </span>
+        </div>
+      )}
+
+      {(canApprove || canReject) && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-            <button className="btn btn-primary" onClick={() => setConfirming('approve')}>通过并发布</button>
-            <input
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="驳回理由（必填）"
-              style={{
-                flex: 1, background: 'var(--panel2)', border: '1px solid var(--border)',
-                color: 'var(--text)', padding: '6px 10px', fontFamily: 'var(--mono)', fontSize: 11,
-              }}
-            />
-            <button className="btn btn-danger" disabled={!rejectReason.trim()}
-                    onClick={() => setConfirming('reject')}>驳回</button>
+            {canApprove && (
+              <button className="btn btn-primary" onClick={() => setConfirming('approve')}>通过并发布</button>
+            )}
+            {canReject && (
+              <>
+                <input
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="驳回理由（必填）"
+                  style={{
+                    flex: 1, background: 'var(--panel2)', border: '1px solid var(--border)',
+                    color: 'var(--text)', padding: '6px 10px', fontFamily: 'var(--mono)', fontSize: 11,
+                  }}
+                />
+                <button className="btn btn-danger" disabled={!rejectReason.trim()}
+                        onClick={() => setConfirming('reject')}>驳回</button>
+              </>
+            )}
           </div>
           {(approve.isError || reject.isError) && (
             <div style={{ color: 'var(--blocked)', fontSize: 11 }}>

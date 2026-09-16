@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import type { QaContextInfo, QaStreamEvent, QaTurnAccepted } from '../api/types';
+import { appendStreamToken } from '../utils/qaStream';
 
 /** ADR-002 D1 冻结身份声明（0 轮时完整展示；固定 banner 用短句）。 */
 const IDENTITY_STATEMENT =
@@ -57,7 +58,7 @@ export function QaTab({ instanceId, stepKey }: { instanceId: string; stepKey: st
 
     on('started', (e) => setLastContext(e.contextInfo));
     on('token', (e) =>
-      setPending((p) => (p ? { ...p, text: p.text + (p.text ? '\n' : '') + e.text } : p)));
+      setPending((p) => (p ? { ...p, text: appendStreamToken(p.text, e.text) } : p)));
     on('tool-summary', (e) =>
       setPending((p) => (p ? { ...p, tools: [...p.tools, `${e.tool}(${e.decision})`] } : p)));
     on('completed', () => {
@@ -144,7 +145,7 @@ export function QaTab({ instanceId, stepKey }: { instanceId: string; stepKey: st
         )}
         {messages.map((m, i) => (
           <div
-            key={i}
+            key={`${m.role}-${m.at}-${i}`}
             className="card"
             style={{
               padding: '8px 12px',

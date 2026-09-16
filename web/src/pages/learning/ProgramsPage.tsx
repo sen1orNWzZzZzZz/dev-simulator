@@ -72,20 +72,23 @@ export function ProgramsPage() {
     queryClient.invalidateQueries({ queryKey: ['submissions'] });
   };
 
-  const wrap = (fn: () => Promise<unknown>) => async () => {
+  /** 包装写操作：成功返回 true（调用方才允许清空表单），失败展示错误并返回 false。 */
+  const wrap = (fn: () => Promise<unknown>) => async (): Promise<boolean> => {
     try {
       setError(null);
       await fn();
       invalidateAll();
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     }
   };
 
   const onCreateProgram = (e: FormEvent) => {
     e.preventDefault();
     wrap(() => api.createProgram({ code: programCode.trim(), name: programName.trim() }))()
-      .then(() => { setProgramCode(''); setProgramName(''); });
+      .then((ok) => { if (ok) { setProgramCode(''); setProgramName(''); } });
   };
 
   return (
@@ -125,7 +128,7 @@ export function ProgramsPage() {
             e.preventDefault();
             wrap(() => api.createOffering(selectedProgram!, {
               code: offeringCode.trim(), name: offeringName.trim(),
-            }))().then(() => { setOfferingCode(''); setOfferingName(''); });
+            }))().then((ok) => { if (ok) { setOfferingCode(''); setOfferingName(''); } });
           }} style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
             <input style={{ ...inputStyle, width: 110 }} placeholder="编码" value={offeringCode}
                    onChange={(e) => setOfferingCode(e.target.value)} />
@@ -155,7 +158,7 @@ export function ProgramsPage() {
             <form onSubmit={(e) => {
               e.preventDefault();
               wrap(() => api.addOfferingMember(selectedOffering, memberUsername.trim(), memberRole))()
-                .then(() => setMemberUsername(''));
+                .then((ok) => { if (ok) setMemberUsername(''); });
             }} style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
               <input style={inputStyle} placeholder="用户名（须已是租户成员）" value={memberUsername}
                      onChange={(e) => setMemberUsername(e.target.value)} />
@@ -179,7 +182,7 @@ export function ProgramsPage() {
               e.preventDefault();
               wrap(() => api.createAssignment(selectedOffering, {
                 title: assignTitle.trim(), releaseId: assignRelease,
-              }))().then(() => setAssignTitle(''));
+              }))().then((ok) => { if (ok) setAssignTitle(''); });
             }} style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
               <input style={{ ...inputStyle, flex: 1 }} placeholder="作业标题" value={assignTitle}
                      onChange={(e) => setAssignTitle(e.target.value)} />

@@ -181,6 +181,8 @@ export interface ReleaseView {
   digest: string;
   publishedAt?: string | null;
   taskDefinitionId: string;
+  /** Epic 0：后端状态机单一权威输出——前端只渲染，不自行复制发布规则。 */
+  allowedActions: string[];
 }
 
 export interface DefinitionView {
