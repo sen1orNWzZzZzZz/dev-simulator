@@ -139,4 +139,45 @@ class CheckResultPersisterTest {
         assertThat(run.getStatus()).isEqualTo("FAILED");
         assertThat(outcome.executions()).hasSize(2);
     }
+
+    // ---------- BE-002：failedAttemptCount 只计终态 FAILED ----------
+
+    @Test
+    void failedVerdictIncrementsFailedAttemptCount() {
+        persister.persist(run.getId(), definition, List.of(
+                new ValidationExecutor.ExecutedValidation("c1",
+                        CheckResult.failed("missing", "bash", "", List.of()))),
+                "student-1");
+        assertThat(step1.getFailedAttemptCount()).isEqualTo(1);
+    }
+
+    @Test
+    void passedVerdictDoesNotIncrementFailedAttemptCount() {
+        persister.persist(run.getId(), definition, List.of(
+                new ValidationExecutor.ExecutedValidation("c1", CheckResult.passed("ok", "x"))),
+                "student-1");
+        assertThat(run.getStatus()).isEqualTo("PASSED");
+        assertThat(step1.getFailedAttemptCount()).isZero();
+    }
+
+    @Test
+    void errorVerdictDoesNotIncrementFailedAttemptCount() {
+        // 基础设施故障不是学员失败：不得解锁 failedAttemptsGte 提示/solution
+        persister.persist(run.getId(), definition, List.of(
+                new ValidationExecutor.ExecutedValidation("c1",
+                        CheckResult.error("sandbox unreachable", List.of()))),
+                "student-1");
+        assertThat(run.getStatus()).isEqualTo("ERROR");
+        assertThat(step1.getFailedAttemptCount()).isZero();
+    }
+
+    @Test
+    void timeoutOnlyVerdictDoesNotIncrementFailedAttemptCount() {
+        persister.persist(run.getId(), definition, List.of(
+                new ValidationExecutor.ExecutedValidation("c1",
+                        CheckResult.timeout("check timed out", List.of()))),
+                "student-1");
+        assertThat(run.getStatus()).isEqualTo("TIMEOUT");
+        assertThat(step1.getFailedAttemptCount()).isZero();
+    }
 }

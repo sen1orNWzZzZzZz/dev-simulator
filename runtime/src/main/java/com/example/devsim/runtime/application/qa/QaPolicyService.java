@@ -45,11 +45,12 @@ public class QaPolicyService {
      * @param releaseDigest      任务 release digest（课程白名单匹配键）
      * @param assistance         任务定义 assistance 段（可空）
      * @param step               步骤定义（hints 来源；可空 = 无步骤即无 hints）
-     * @param attemptCount       该步检测次数（failedAttemptsGte 与 solution 阈值输入）
+     * @param failedAttemptCount 该步终态 FAILED 的检测次数（BE-002：failedAttemptsGte 与
+     *                           solution 阈值只认 FAILED；ERROR/TIMEOUT 不计）
      * @param stepElapsedSeconds 步骤进行秒数（afterSeconds 输入）
      */
     public EffectivePolicy resolve(String releaseDigest, AssistancePolicy assistance,
-                                   StepDefinition step, int attemptCount, long stepElapsedSeconds) {
+                                   StepDefinition step, int failedAttemptCount, long stepElapsedSeconds) {
         List<String> reasons = new ArrayList<>();
         AssistancePolicy.AgentPolicy.Behavior behavior = assistance != null && assistance.agent() != null
                 ? assistance.agent().behavior() : null;
@@ -90,8 +91,8 @@ public class QaPolicyService {
                 reasons.add("solution-gate:blocked(platform-switch-off)");
             } else if (revealAfter == null) {
                 reasons.add("solution-gate:blocked(no-reveal-threshold)");
-            } else if (attemptCount < revealAfter) {
-                reasons.add("solution-gate:blocked(attempts " + attemptCount + "<" + revealAfter + ")");
+            } else if (failedAttemptCount < revealAfter) {
+                reasons.add("solution-gate:blocked(attempts " + failedAttemptCount + "<" + revealAfter + ")");
             } else {
                 effective = QaHintLevel.SOLUTION;
                 reasons.add("solution-gate:open(attempts>=" + revealAfter + ",platform-on,author-content)");
@@ -104,7 +105,7 @@ public class QaPolicyService {
         List<ResolvedHint> eligible = new ArrayList<>();
         for (StepDefinition.Hint hint : hints) {
             QaHintLevel level = QaHintLevel.parse(hint.level());
-            if (level == null || !effective.covers(level) || !whenSatisfied(hint.when(), attemptCount, stepElapsedSeconds)) {
+            if (level == null || !effective.covers(level) || !whenSatisfied(hint.when(), failedAttemptCount, stepElapsedSeconds)) {
                 continue;
             }
             eligible.add(new ResolvedHint(hint.id(), level.yaml(), hint.content()));
@@ -113,11 +114,11 @@ public class QaPolicyService {
         return new EffectivePolicy(effective, List.copyOf(eligible), List.copyOf(reasons));
     }
 
-    static boolean whenSatisfied(StepDefinition.Hint.HintWhen when, int attemptCount, long stepElapsedSeconds) {
+    static boolean whenSatisfied(StepDefinition.Hint.HintWhen when, int failedAttemptCount, long stepElapsedSeconds) {
         if (when == null) {
             return true;
         }
-        if (when.failedAttemptsGte() != null && attemptCount < when.failedAttemptsGte()) {
+        if (when.failedAttemptsGte() != null && failedAttemptCount < when.failedAttemptsGte()) {
             return false;
         }
         return when.afterSeconds() == null || stepElapsedSeconds >= when.afterSeconds();

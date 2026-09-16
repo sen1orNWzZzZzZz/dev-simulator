@@ -69,8 +69,10 @@ public class QaContextReadService {
                                                      StepInstanceEntity step) {
         long elapsed = step.getStartedAt() == null ? -1
                 : java.time.Duration.between(step.getStartedAt(), java.time.Instant.now()).getSeconds();
+        // BE-002：failedAttemptsGte / solution 门槛只吃终态 FAILED 的计数，
+        // ERROR/TIMEOUT 等基础设施失败不得替学员"攒失败次数"。
         return policyService.resolve(ctx.releaseDigest(), ctx.assistance(), def,
-                step.getAttemptCount(), elapsed);
+                step.getFailedAttemptCount(), elapsed);
     }
 
     public List<StepInstanceEntity> stepsOf(UUID instanceId) {
@@ -150,6 +152,7 @@ public class QaContextReadService {
         node.put("objective", def == null ? "" : def.objective());
         node.put("status", step.getStatus());
         node.put("attemptCount", step.getAttemptCount());
+        node.put("failedAttemptCount", step.getFailedAttemptCount());
         node.put("selectionSource", selectionSource);
         node.put("allowedHintLevel", policy.maxLevel().yaml());
         node.put("hints", hintNodes(policy.eligibleHints()));
@@ -183,6 +186,7 @@ public class QaContextReadService {
             node.put("instructions", def == null ? "" : def.instructions());
             node.put("status", s.getStatus());
             node.put("attemptCount", s.getAttemptCount());
+            node.put("failedAttemptCount", s.getFailedAttemptCount());
             QaPolicyService.EffectivePolicy policy = policyFor(policyContext, def, s);
             node.put("allowedHintLevel", policy.maxLevel().yaml());
             node.put("hints", hintNodes(policy.eligibleHints()));

@@ -98,6 +98,12 @@ public class CheckResultPersister {
         run.finish(verdict.name());
         runs.save(run);
 
+        // BE-002：只有终态 FAILED 计入 failedAttemptCount；ERROR/TIMEOUT/CANCELLED/PASSED
+        // 不解锁 failedAttemptsGte 提示与 solution。步骤 save 在下方推进分支内完成（同一实体）。
+        if (verdict == CheckRunStatus.FAILED) {
+            step.recordFailedAttempt();
+        }
+
         StepDefinition stepDef = definition.steps().stream()
                 .filter(s -> s.id().equals(stepKey)).findFirst().orElseThrow();
         boolean stepPassed = ConditionEvaluator.evaluate(stepDef.completion(), statuses);

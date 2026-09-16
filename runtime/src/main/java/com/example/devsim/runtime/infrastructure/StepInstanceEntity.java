@@ -32,6 +32,10 @@ public class StepInstanceEntity {
     @Column(name = "attempt_count", nullable = false)
     private int attemptCount = 0;
 
+    /** BE-002：仅终态 FAILED 的 CheckRun 计数（提示阶梯 failedAttemptsGte / solution 门槛的唯一输入）。 */
+    @Column(name = "failed_attempt_count", nullable = false)
+    private int failedAttemptCount = 0;
+
     @Column(name = "last_check_at")
     private Instant lastCheckAt;
 
@@ -59,6 +63,7 @@ public class StepInstanceEntity {
     public String getStepKey() { return stepKey; }
     public String getStatus() { return status; }
     public int getAttemptCount() { return attemptCount; }
+    public int getFailedAttemptCount() { return failedAttemptCount; }
     public Instant getLastCheckAt() { return lastCheckAt; }
     public Instant getPassedAt() { return passedAt; }
     public Instant getStartedAt() { return startedAt; }
@@ -77,6 +82,11 @@ public class StepInstanceEntity {
     public void recordAttempt() {
         this.attemptCount++;
         this.lastCheckAt = Instant.now();
+    }
+
+    /** BE-002：仅当 CheckRun 终态判定为 FAILED 时由 CheckResultPersister 调用。 */
+    public void recordFailedAttempt() {
+        this.failedAttemptCount++;
     }
 
     public void markPassed() {
