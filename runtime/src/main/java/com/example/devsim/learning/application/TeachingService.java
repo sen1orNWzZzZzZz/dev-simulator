@@ -63,15 +63,19 @@ public class TeachingService {
     private final MembershipRepository memberships;
     private final TaskRuntimeService runtime;
     private final TaskInstanceRepository instances;
+    private final com.example.devsim.task.infrastructure.TaskReleaseRepository releases;
     private final PermissionService permissions;
     private final AuditService audit;
+    private final com.example.devsim.tenant.application.TenantService tenantService;
 
     public TeachingService(LearningProgramRepository programs, OfferingRepository offerings,
                            OfferingMemberRepository offeringMembers, AssignmentRepository assignments,
                            SubmissionRepository submissions, GradeRepository grades,
                            AppUserRepository users, MembershipRepository memberships,
                            TaskRuntimeService runtime, TaskInstanceRepository instances,
-                           PermissionService permissions, AuditService audit) {
+                           com.example.devsim.task.infrastructure.TaskReleaseRepository releases,
+                           PermissionService permissions, AuditService audit,
+                           com.example.devsim.tenant.application.TenantService tenantService) {
         this.programs = programs;
         this.offerings = offerings;
         this.offeringMembers = offeringMembers;
@@ -82,8 +86,10 @@ public class TeachingService {
         this.memberships = memberships;
         this.runtime = runtime;
         this.instances = instances;
+        this.releases = releases;
         this.permissions = permissions;
         this.audit = audit;
+        this.tenantService = tenantService;
     }
 
     // ---------- 课程/培训项目 ----------
@@ -97,6 +103,7 @@ public class TeachingService {
     public ProgramView createProgram(String code, String name, String description,
                                      HttpServletRequest request) {
         permissions.require(PermissionService.COURSE_MANAGE);
+        permissions.requireAnyCapability("COURSE_MANAGEMENT", "TRAINING_MANAGEMENT");
         UUID tenantId = TenantContext.requireTenantId();
         if (code == null || code.isBlank() || name == null || name.isBlank()) {
             throw ApiException.badRequest("PROGRAM_FIELD_REQUIRED", "code and name are required");
@@ -124,6 +131,7 @@ public class TeachingService {
                                        LocalDate startsOn, LocalDate endsOn,
                                        HttpServletRequest request) {
         permissions.require(PermissionService.COURSE_MANAGE);
+        permissions.requireAnyCapability("COURSE_MANAGEMENT", "TRAINING_MANAGEMENT");
         UUID tenantId = TenantContext.requireTenantId();
         loadProgram(programId, tenantId);
         if (code == null || code.isBlank() || name == null || name.isBlank()) {
@@ -182,24 +190,42 @@ public class TeachingService {
     public List<AssignmentView> listAssignments(UUID offeringId) {
         UUID tenantId = TenantContext.requireTenantId();
         OfferingEntity offering = loadOffering(offeringId, tenantId);
-        // 学员也可见（只看 PUBLISHED 由前端/学员端点区分；staff 全量）
+        // Epic 0 权限底座：学员不得读取 DRAFT 作业（原先靠前端过滤，服务端原样下发）。
+        boolean staff = isStaffOrManage(offering.getId(), tenantId, TenantContext.require().userId());
         return assignments.findByTenantIdAndOfferingIdOrderByCreatedAtDesc(tenantId, offering.getId())
-                .stream().map(TeachingService::toView).toList();
+                .stream()
+                .filter(a -> staff || "PUBLISHED".equals(a.getStatus()))
+                .map(TeachingService::toView).toList();
     }
 
     @Transactional
     public AssignmentView createAssignment(UUID offeringId, String title, UUID releaseId,
-                                           String instructions, Instant dueAt, Integer maxScore,
-                                           HttpServletRequest request) {
+                                           String instructions, Instant availableAt, Instant dueAt,
+                                           Instant lateUntil, Integer maxScore, Integer attemptLimit,
+                                           String submitPolicy, HttpServletRequest request) {
         UUID tenantId = TenantContext.requireTenantId();
         loadOffering(offeringId, tenantId);
         requireStaffOrManage(offeringId, tenantId);
+        permissions.requireAnyCapability("COURSE_MANAGEMENT", "TRAINING_MANAGEMENT",
+                "ASSIGNMENT_MANAGEMENT");
         if (title == null || title.isBlank() || releaseId == null) {
             throw ApiException.badRequest("ASSIGNMENT_FIELD_REQUIRED", "title and releaseId are required");
         }
+        // BE-001：作业只能绑定本租户或平台作用域的 release（创建期即校验归属；
+        // PUBLISHED 状态在发布动作时再校验——创建时允许先绑 TESTED 候选的便利不开放，保持严格）
+        loadReleaseVisible(releaseId, tenantId);
+        if (dueAt != null && lateUntil != null && lateUntil.isBefore(dueAt)) {
+            throw ApiException.badRequest("ASSIGNMENT_TIME_ORDER_INVALID",
+                    "lateUntil must not be earlier than dueAt");
+        }
+        if (availableAt != null && dueAt != null && availableAt.isAfter(dueAt)) {
+            throw ApiException.badRequest("ASSIGNMENT_TIME_ORDER_INVALID",
+                    "availableAt must not be later than dueAt");
+        }
         AssignmentEntity assignment = assignments.save(new AssignmentEntity(UUID.randomUUID(), tenantId,
-                offeringId, title, releaseId, instructions, dueAt,
-                maxScore == null ? 100 : maxScore, TenantContext.require().userId()));
+                offeringId, title, releaseId, instructions, availableAt, dueAt, lateUntil,
+                maxScore == null ? 100 : maxScore, attemptLimit, submitPolicy,
+                TenantContext.require().userId()));
         audit.record("ASSIGNMENT_CREATE", "assignment", assignment.getId().toString(),
                 null, title, null, request);
         return toView(assignment);
@@ -210,6 +236,14 @@ public class TeachingService {
         UUID tenantId = TenantContext.requireTenantId();
         AssignmentEntity assignment = loadAssignment(assignmentId, tenantId);
         requireStaffOrManage(assignment.getOfferingId(), tenantId);
+        permissions.requireAnyCapability("COURSE_MANAGEMENT", "TRAINING_MANAGEMENT",
+                "ASSIGNMENT_MANAGEMENT");
+        // BE-001 §7.2 不变量 1：发布作业只能绑定 PUBLISHED 且可见的 Release
+        var release = loadReleaseVisible(assignment.getReleaseId(), tenantId);
+        if (!"PUBLISHED".equals(release.getStatus())) {
+            throw ApiException.conflict("ASSIGNMENT_RELEASE_NOT_PUBLISHED",
+                    "Release is " + release.getStatus(), Map.of());
+        }
         String before = assignment.getStatus();
         assignment.publish();
         assignments.save(assignment);
@@ -243,9 +277,11 @@ public class TeachingService {
     }
 
     /**
-     * 学员从作业启动实例（§14）：实例归属课程所在租户（当前工作空间即课程租户），
-     * usage_purpose = COURSE_ASSIGNMENT（学校）/ EMPLOYEE_TRAINING（企业），
-     * assignment/submission/instance 三行同租户。
+     * 学员从作业启动实例（§14 + BE-001 §7.2 不变量 2/4/6）：
+     * - 开课必须 OPEN、作业必须 PUBLISHED、到达 availableAt、未过关闭点（lateUntil ?? dueAt）；
+     * - 实例是 Attempt 专属：启动幂等边界 = (tenantId, assignmentId, userId, attempt, Idempotency-Key)，
+     *   自由练习实例与其他作业的实例绝不复用；
+     * - assignment/submission/instance 三行同租户。
      */
     @Transactional
     public SubmissionView startAssignment(UUID assignmentId, String idempotencyKey,
@@ -254,25 +290,46 @@ public class TeachingService {
         AssignmentEntity assignment = loadAssignment(assignmentId, ctx.tenantId());
         // 先鉴权后状态校验：不向非学员泄露作业的发布状态
         requireOfferingRole(assignment.getOfferingId(), ctx.tenantId(), ctx.userId(), Set.of("LEARNER"));
+        OfferingEntity offering = loadOffering(assignment.getOfferingId(), ctx.tenantId());
+        if (!"OPEN".equals(offering.getStatus())) {
+            throw ApiException.conflict("ASSIGNMENT_OFFERING_CLOSED",
+                    "Offering is " + offering.getStatus(), Map.of());
+        }
         if (!"PUBLISHED".equals(assignment.getStatus())) {
             throw ApiException.conflict("ASSIGNMENT_NOT_PUBLISHED",
                     "Assignment is " + assignment.getStatus(), Map.of());
         }
-        // 首期每学员每作业一条提交（uk(assignment_id, user_id) 兜底幂等）
+        // BE-001：开放/截止窗口由服务端时钟判定（§7.2 不变量 4）
+        Instant now = Instant.now();
+        if (assignment.getAvailableAt() != null && now.isBefore(assignment.getAvailableAt())) {
+            throw ApiException.conflict("ASSIGNMENT_NOT_OPEN",
+                    "Assignment opens at " + assignment.getAvailableAt(), Map.of());
+        }
+        Instant closesAt = assignment.getLateUntil() != null ? assignment.getLateUntil() : assignment.getDueAt();
+        if (closesAt != null && now.isAfter(closesAt)) {
+            throw ApiException.conflict("ASSIGNMENT_CLOSED", "Assignment is past its deadline", Map.of());
+        }
+        // 首期每学员每作业一条提交（uk(assignment_id, user_id) 兜底幂等）；
+        // submissionId 即首期 Attempt 标识（多次 Attempt 模型见后续 Epic 的 submission_attempt 表）
         SubmissionEntity submission = submissions
                 .findByAssignmentIdAndUserId(assignmentId, ctx.userId())
                 .orElseGet(() -> submissions.save(new SubmissionEntity(UUID.randomUUID(),
                         ctx.tenantId(), assignmentId, ctx.userId())));
-        var view = runtime.start(ctx.username(), assignment.getReleaseId(),
-                idempotencyKey != null ? idempotencyKey : "assignment-" + submission.getId());
+        // BE-001：幂等边界包含 tenantId（上下文）+ assignmentId + userId + attempt + Idempotency-Key
+        String key = "asg:" + assignmentId + ":" + ctx.userId() + ":" + submission.getId()
+                + (idempotencyKey != null ? ":" + idempotencyKey : "");
+        var view = runtime.startForAttempt(ctx.username(), assignment.getReleaseId(), assignmentId,
+                submission.getId(), usagePurposeOf(ctx.tenantType()), key);
         TaskInstanceEntity instance = instances.findById(view.instanceId())
                 .orElseThrow(() -> ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance missing"));
         // §14 防御校验：三行同租户
         if (!ctx.tenantId().equals(instance.getTenantId())) {
             throw new IllegalStateException("instance tenant mismatch: " + instance.getTenantId());
         }
-        instance.attachTeachingContext(usagePurposeOf(ctx.tenantType()), assignmentId, submission.getId());
-        instances.save(instance);
+        // BE-001 防御：实例必须是本 Attempt 专属（startForAttempt 已在创建时绑定，此处兜底断言）
+        if (!assignmentId.equals(instance.getAssignmentId()) || !submission.getId().equals(instance.getSubmissionId())) {
+            throw new IllegalStateException("instance not dedicated to attempt: " + instance.getId());
+        }
         submission.attachInstance(instance.getId());
         submissions.save(submission);
         audit.record("SUBMISSION_START", "submission", submission.getId().toString(),
@@ -280,6 +337,13 @@ public class TeachingService {
         return toView(submission, null);
     }
 
+    /**
+     * 正式提交（BE-001 §7.2 不变量 3/4）：
+     * - 默认要求关联实例 COMPLETED（submitPolicy=ALLOW_INCOMPLETE 为显式例外）；
+     * - 截止/迟交/关闭由服务端时钟判定：dueAt 前正常提交；dueAt～lateUntil 之间标记 late；
+     *   超过关闭点或开课 CLOSED / 作业 CLOSED 一律拒绝；
+     * - 自由练习实例永远不能绑定正式 Submission（实例必须带有指向本提交的 Attempt 绑定）。
+     */
     @Transactional
     public SubmissionView submit(UUID submissionId, HttpServletRequest request) {
         TenantContext ctx = TenantContext.require();
@@ -292,10 +356,46 @@ public class TeachingService {
             throw ApiException.conflict("SUBMISSION_STATE_CONFLICT",
                     "Submission is " + submission.getStatus(), Map.of());
         }
-        submission.submit();
+        AssignmentEntity assignment = loadAssignment(submission.getAssignmentId(), ctx.tenantId());
+        OfferingEntity offering = loadOffering(assignment.getOfferingId(), ctx.tenantId());
+        if (!"OPEN".equals(offering.getStatus())) {
+            throw ApiException.conflict("SUBMISSION_OFFERING_CLOSED",
+                    "Offering is " + offering.getStatus(), Map.of());
+        }
+        if ("CLOSED".equals(assignment.getStatus())) {
+            throw ApiException.conflict("SUBMISSION_CLOSED", "Assignment is CLOSED", Map.of());
+        }
+        Instant now = Instant.now();
+        boolean late = false;
+        if (assignment.getDueAt() != null && now.isAfter(assignment.getDueAt())) {
+            if (assignment.getLateUntil() != null && !now.isAfter(assignment.getLateUntil())) {
+                late = true;
+            } else {
+                throw ApiException.conflict("SUBMISSION_CLOSED",
+                        "Past deadline" + (assignment.getLateUntil() == null ? "" : " (late window ended)"),
+                        Map.of());
+            }
+        }
+        // 完成门禁：默认仅 COMPLETED 实例可正式提交
+        if (!"ALLOW_INCOMPLETE".equals(assignment.getSubmitPolicy())) {
+            TaskInstanceEntity instance = submission.getTaskInstanceId() == null ? null
+                    : instances.findById(submission.getTaskInstanceId()).orElse(null);
+            if (instance == null || !"COMPLETED".equals(instance.getStatus())) {
+                throw new ApiException("SUBMISSION_GATE_NOT_MET", HttpStatus.CONFLICT,
+                        "实验尚未完成，不能提交",
+                        Map.of("blockingChecks", List.of("TASK_COMPLETED"),
+                                "retryable", false, "recoveryAction", "RETURN_TO_LAB"));
+            }
+            // BE-001：实例必须绑定本 Attempt（防自由练习实例被挂上正式提交）
+            if (!submissionId.equals(instance.getSubmissionId())) {
+                throw new IllegalStateException("instance " + instance.getId()
+                        + " not bound to submission " + submissionId);
+            }
+        }
+        submission.submit(late);
         submissions.save(submission);
         audit.record("SUBMISSION_SUBMIT", "submission", submissionId.toString(),
-                "IN_PROGRESS", "SUBMITTED", null, request);
+                "IN_PROGRESS", late ? "SUBMITTED(late)" : "SUBMITTED", null, request);
         return toView(submission, null);
     }
 
@@ -318,11 +418,14 @@ public class TeachingService {
         SubmissionEntity submission = loadSubmission(submissionId, ctx.tenantId());
         AssignmentEntity assignment = loadAssignment(submission.getAssignmentId(), ctx.tenantId());
         requireStaffOrManage(assignment.getOfferingId(), ctx.tenantId());
+        permissions.requireAnyCapability("REPORT_GRADING");
         if ("IN_PROGRESS".equals(submission.getStatus())) {
             throw ApiException.conflict("SUBMISSION_STATE_CONFLICT",
                     "Submission not yet submitted", Map.of());
         }
-        if (score == null || score.signum() < 0 || score.intValue() > assignment.getMaxScore()) {
+        // BE-001：BigDecimal 精确比较——100.01/100 必须被拒绝（旧的 intValue() 截断会放行）
+        if (score == null || score.signum() < 0
+                || score.compareTo(BigDecimal.valueOf(assignment.getMaxScore())) > 0) {
             throw ApiException.badRequest("GRADE_SCORE_INVALID",
                     "score must be between 0 and " + assignment.getMaxScore());
         }
@@ -382,6 +485,40 @@ public class TeachingService {
         requireOfferingRole(offeringId, tenantId, TenantContext.require().userId(), STAFF_ROLES);
     }
 
+    /** requireStaffOrManage 的布尔版（用于“学员视图过滤 DRAFT”这类不抛错的分支）。 */
+    private boolean isStaffOrManage(UUID offeringId, UUID tenantId, UUID userId) {
+        TenantContext ctx = TenantContext.require();
+        if (permissions.has(PermissionService.COURSE_MANAGE) || ctx.isPlatformAdmin()) {
+            return true;
+        }
+        return offeringMembers.findByTenantIdAndOfferingId(tenantId, offeringId).stream()
+                .anyMatch(m -> m.getUserId().equals(userId)
+                        && "ACTIVE".equals(m.getStatus()) && STAFF_ROLES.contains(m.getRole()));
+    }
+
+    /**
+     * BE-001：作业绑定的 release 必须属于当前租户或平台公共作用域（跨租户 UUID 探测按 404 处理）。
+     */
+    private com.example.devsim.task.infrastructure.TaskReleaseEntity loadReleaseVisible(
+            UUID releaseId, UUID tenantId) {
+        var release = releases.findById(releaseId)
+                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND",
+                        "Release not found: " + releaseId));
+        boolean platformScope = com.example.devsim.tenant.application.TenantContext.require()
+                .isPlatformAdmin();
+        // 平台公共 release 对其他租户只读可见（可绑定）；其他租户的私有 release 不可见
+        if (!platformScope && !tenantId.equals(release.getTenantId())
+                && !isPlatformRelease(release)) {
+            throw ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId);
+        }
+        return release;
+    }
+
+    private boolean isPlatformRelease(com.example.devsim.task.infrastructure.TaskReleaseEntity release) {
+        // 平台租户的公共任务对所有工作空间可见（与 TaskRuntimeService.assertReleaseVisible 同口径）
+        return tenantService.platformTenantId().equals(release.getTenantId());
+    }
+
     private void requireOfferingRole(UUID offeringId, UUID tenantId, UUID userId, Set<String> roles) {
         boolean has = offeringMembers.findByTenantIdAndOfferingId(tenantId, offeringId).stream()
                 .anyMatch(m -> m.getUserId().equals(userId)
@@ -408,13 +545,14 @@ public class TeachingService {
 
     static AssignmentView toView(AssignmentEntity a) {
         return new AssignmentView(a.getId(), a.getOfferingId(), a.getTitle(), a.getReleaseId(),
-                a.getInstructions(), a.getDueAt(), a.getMaxScore(), a.getStatus());
+                a.getInstructions(), a.getAvailableAt(), a.getDueAt(), a.getLateUntil(),
+                a.getMaxScore(), a.getAttemptLimit(), a.getSubmitPolicy(), a.getStatus());
     }
 
     private SubmissionView toView(SubmissionEntity s, GradeEntity g) {
         return new SubmissionView(s.getId(), s.getAssignmentId(), s.getUserId(),
                 users.findById(s.getUserId()).map(AppUserEntity::getUsername).orElse("?"),
-                s.getTaskInstanceId(), s.getStatus(), s.getSubmittedAt(),
+                s.getTaskInstanceId(), s.getStatus(), s.isLate(), s.getSubmittedAt(),
                 g == null ? null : new GradeView(g.getScore(), g.getComment(), g.getGradedAt()));
     }
 
@@ -429,11 +567,12 @@ public class TeachingService {
     }
 
     public record AssignmentView(UUID id, UUID offeringId, String title, UUID releaseId,
-                                 String instructions, Instant dueAt, int maxScore, String status) {
+                                 String instructions, Instant availableAt, Instant dueAt, Instant lateUntil,
+                                 int maxScore, int attemptLimit, String submitPolicy, String status) {
     }
 
     public record SubmissionView(UUID id, UUID assignmentId, UUID userId, String username,
-                                 UUID taskInstanceId, String status, Instant submittedAt,
+                                 UUID taskInstanceId, String status, boolean late, Instant submittedAt,
                                  GradeView grade) {
     }
 

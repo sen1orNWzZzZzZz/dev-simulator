@@ -93,6 +93,77 @@ public class TaskRuntimeService {
         return doStart(userId, releaseId, idempotencyKey, true, true);
     }
 
+    /**
+     * BE-001（实施方案 §7.2 不变量 6）：正式作业的 Attempt 专属实例启动。
+     * 与自由练习 start() 的关键差异：
+     * - 恢复边界按 (tenantId, userId, assignmentId) 而非 release——自由练习实例
+     *   （assignment_id 为 null）与其他作业的实例永远不会被复用/重挂；
+     * - 幂等键命中但绑定不同 assignment/submission 时报 409（键越界，而非静默错挂）；
+     * - 实例在创建时即原子绑定教学上下文，不存在"先建实例、事后补挂"的中间态。
+     *
+     * @param idempotencyKey 幂等边界由调用方组成为 tenantId+assignmentId+userId+attempt+客户端键
+     */
+    @Transactional
+    public TaskInstanceView startForAttempt(String userId, UUID releaseId, UUID assignmentId,
+                                            UUID submissionId, String usagePurpose, String idempotencyKey) {
+        java.util.UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
+        if (idempotencyKey != null) {
+            var replay = instances.findByTenantIdAndUserIdAndIdempotencyKey(tenantId, userId, idempotencyKey);
+            if (replay.isPresent()) {
+                TaskInstanceEntity found = replay.get();
+                if (!assignmentId.equals(found.getAssignmentId()) || !submissionId.equals(found.getSubmissionId())) {
+                    throw ApiException.conflict("IDEMPOTENCY_KEY_REUSED",
+                            "Idempotency-Key already used by another assignment attempt",
+                            Map.of("instanceId", found.getId().toString()));
+                }
+                return getView(found.getId(), userId);
+            }
+        }
+        TaskReleaseEntity release = releases.findById(releaseId)
+                .orElseThrow(() -> ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId));
+        assertReleaseVisible(release);
+        if (!"PUBLISHED".equals(release.getStatus())) {
+            throw ApiException.conflict("ASSIGNMENT_RELEASE_NOT_PUBLISHED",
+                    "Release is not PUBLISHED", Map.of("currentStatus", release.getStatus()));
+        }
+        // Attempt 内恢复：租约期内本作业已有活跃实例则直接续用（同一 Attempt 语义）
+        var active = instances.findFirstByTenantIdAndUserIdAndAssignmentIdAndStatusInOrderByCreatedAtDesc(
+                tenantId, userId, assignmentId, ACTIVE_STATUSES);
+        if (active.isPresent()) {
+            TaskInstanceEntity found = active.get();
+            if (!submissionId.equals(found.getSubmissionId())) {
+                // 同作业不同 Attempt 各有专属实例：上一 Attempt 的活跃实例不得复用
+                throw ApiException.conflict("ATTEMPT_INSTANCE_ACTIVE",
+                        "Previous attempt still has an active instance; terminate it first",
+                        Map.of("instanceId", found.getId().toString()));
+            }
+            activity.record(tenantId, found.getId(), userId, null, "sandbox.reconnected",
+                    ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
+            return getView(found.getId(), userId);
+        }
+        long activeCount = instances.countByTenantIdAndUserIdAndStatusIn(tenantId, userId, ACTIVE_STATUSES);
+        if (activeCount >= maxActiveInstancesPerUser) {
+            throw ApiException.conflict("Active instance limit reached",
+                    Map.of("limit", maxActiveInstancesPerUser, "active", activeCount));
+        }
+        TaskDefinition definition = catalog.loadDefinition(release);
+
+        TaskInstanceEntity instance = new TaskInstanceEntity(
+                UUID.randomUUID(), tenantId, userId, releaseId,
+                TaskInstanceStatus.CREATED.name(), idempotencyKey);
+        instance.attachTeachingContext(usagePurpose, assignmentId, submissionId);
+        instances.save(instance);
+        for (StepDefinition step : definition.steps()) {
+            steps.save(new StepInstanceEntity(
+                    UUID.randomUUID(), tenantId, instance.getId(), step.id(), StepStatus.LOCKED.name()));
+        }
+        transition(instance, TaskInstanceStatus.PROVISIONING);
+        events.publish("task_instance", instance.getId(), "sandbox-status",
+                Map.of("status", "PROVISIONING"));
+        springEvents.publishEvent(new InstanceProvisioner.ProvisionRequestedEvent(instance.getId()));
+        return getView(instance.getId(), userId);
+    }
+
     private TaskInstanceView doStart(String userId, UUID releaseId, String idempotencyKey,
                                      boolean requirePublished, boolean resumeExisting) {
         // ADR-003：实例归属当前工作空间租户；异步 provision 从实例行恢复租户（§18.4）

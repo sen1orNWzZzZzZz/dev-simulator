@@ -22,6 +22,11 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
     Optional<TaskInstanceEntity> findFirstByTenantIdAndUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
             UUID tenantId, String userId, UUID releaseId, List<String> statuses);
 
+    /** BE-001：正式作业的恢复语义按 Attempt 边界（assignment）查找专属活跃实例，
+     *  绝不复用自由练习（assignment_id 为 null）或其他作业的实例。 */
+    Optional<TaskInstanceEntity> findFirstByTenantIdAndUserIdAndAssignmentIdAndStatusInOrderByCreatedAtDesc(
+            UUID tenantId, String userId, UUID assignmentId, List<String> statuses);
+
     /** 每用户活跃实例计数（P1：并发上限；ADR-003 起按租户计）。 */
     long countByTenantIdAndUserIdAndStatusIn(UUID tenantId, String userId, List<String> statuses);
 

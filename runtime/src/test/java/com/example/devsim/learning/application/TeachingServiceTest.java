@@ -67,11 +67,15 @@ class TeachingServiceTest {
     private final MembershipRepository memberships = mock(MembershipRepository.class);
     private final TaskRuntimeService runtime = mock(TaskRuntimeService.class);
     private final TaskInstanceRepository instances = mock(TaskInstanceRepository.class);
+    private final com.example.devsim.task.infrastructure.TaskReleaseRepository releases =
+            mock(com.example.devsim.task.infrastructure.TaskReleaseRepository.class);
+    private final com.example.devsim.tenant.application.TenantService tenantService =
+            mock(com.example.devsim.tenant.application.TenantService.class);
     private final AuditService audit = mock(AuditService.class);
 
     private final TeachingService service = new TeachingService(programs, offerings, offeringMembers,
-            assignments, submissions, grades, users, memberships, runtime, instances,
-            new PermissionService(), audit);
+            assignments, submissions, grades, users, memberships, runtime, instances, releases,
+            new PermissionService(), audit, tenantService);
 
     private final Map<UUID, OfferingMemberEntity> memberStore = new HashMap<>();
     private final Map<UUID, SubmissionEntity> submissionStore = new HashMap<>();
@@ -89,6 +93,15 @@ class TeachingServiceTest {
                 "实验一：Redis 安装", RELEASE_ID, null, null, 100, ADMIN_ID);
         when(offerings.findById(offering.getId())).thenReturn(Optional.of(offering));
         when(assignments.findById(assignment.getId())).thenReturn(Optional.of(assignment));
+        // BE-001：release 可见性/PUBLISHED 校验的默认桩——本租户 PUBLISHED release
+        var release = new com.example.devsim.task.infrastructure.TaskReleaseEntity(
+                RELEASE_ID, TENANT, UUID.randomUUID(), "1.0.0", "simulator.dev/v1alpha1", "d", "{}");
+        release.setStatus("PUBLISHED");
+        when(releases.findById(RELEASE_ID)).thenReturn(Optional.of(release));
+        when(tenantService.platformTenantId())
+                .thenReturn(UUID.fromString("00000000-0000-0000-0000-000000000099"));
+        when(assignments.findByTenantIdAndOfferingIdOrderByCreatedAtDesc(any(), any()))
+                .thenAnswer(inv -> List.of(assignment));
         when(offeringMembers.save(any())).thenAnswer(inv -> {
             OfferingMemberEntity m = inv.getArgument(0);
             memberStore.put(m.getId(), m);
@@ -151,9 +164,13 @@ class TeachingServiceTest {
                 RELEASE_ID, "RUNNING", null);
         instanceStore.put(instanceId, instance);
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
-        when(runtime.start(any(), any(), any())).thenReturn(new TaskRuntimeService.TaskInstanceView(
-                instanceId, "student-1", RELEASE_ID, "redis", "Redis", "1.0.0",
-                "RUNNING", "RUNNING", null, null, null, List.of()));
+        // BE-001：教学上下文在 startForAttempt 创建时原子绑定（mock 模拟真实行为）
+        when(runtime.startForAttempt(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            instance.attachTeachingContext(inv.getArgument(4), inv.getArgument(2), inv.getArgument(3));
+            return new TaskRuntimeService.TaskInstanceView(
+                    instanceId, "student-1", RELEASE_ID, "redis", "Redis", "1.0.0",
+                    "RUNNING", "RUNNING", null, null, null, List.of());
+        });
         when(instances.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         var view = service.startAssignment(assignment.getId(), null, null);
@@ -192,7 +209,7 @@ class TeachingServiceTest {
     void gradeFlowPublishesThenAuditsModify() {
         SubmissionEntity submission = new SubmissionEntity(UUID.randomUUID(), TENANT,
                 assignment.getId(), STUDENT_ID);
-        submission.submit();
+        submission.submit(false);
         submissionStore.put(submission.getId(), submission);
         List<GradeEntity> gradeStore = new ArrayList<>();
         when(grades.save(any())).thenAnswer(inv -> {
@@ -228,10 +245,37 @@ class TeachingServiceTest {
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("SUBMISSION_STATE_CONFLICT"));
 
-        submission.submit();
+        submission.submit(false);
         assertThatThrownBy(() -> service.grade(submission.getId(), new BigDecimal("101"), null, null))
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("GRADE_SCORE_INVALID"));
+    }
+
+    /** BE-001：BigDecimal 精确比较——100.01/100 必须被拒绝（旧 intValue() 截断会放行）。 */
+    @Test
+    void gradeRejectsFractionalOverflow() {
+        SubmissionEntity submission = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                assignment.getId(), STUDENT_ID);
+        submission.submit(false);
+        submissionStore.put(submission.getId(), submission);
+
+        assertThatThrownBy(() -> service.grade(submission.getId(), new BigDecimal("100.01"), null, null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("GRADE_SCORE_INVALID"));
+        assertThatThrownBy(() -> service.grade(submission.getId(), new BigDecimal("100.99"), null, null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("GRADE_SCORE_INVALID"));
+        // 边界值 100.00 合法
+        List<GradeEntity> gradeStore = new ArrayList<>();
+        when(grades.save(any())).thenAnswer(inv -> {
+            GradeEntity g = inv.getArgument(0);
+            gradeStore.add(g);
+            return g;
+        });
+        when(grades.findBySubmissionId(submission.getId())).thenAnswer(inv ->
+                gradeStore.stream().findFirst());
+        assertThat(service.grade(submission.getId(), new BigDecimal("100.00"), null, null).grade().score())
+                .isEqualByComparingTo("100.00");
     }
 
     @Test
@@ -244,6 +288,143 @@ class TeachingServiceTest {
         assertThatThrownBy(() -> service.submit(submission.getId(), null))
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("SUBMISSION_NOT_YOURS"));
+    }
+
+    // ---------- BE-001 提交门禁 ----------
+
+    /** 组装一条 IN_PROGRESS 提交，实例状态可指定；实例已绑定该 Attempt。 */
+    private SubmissionEntity inProgressSubmission(AssignmentEntity asg, String instanceStatus) {
+        SubmissionEntity submission = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                asg.getId(), STUDENT_ID);
+        TaskInstanceEntity instance = new TaskInstanceEntity(UUID.randomUUID(), TENANT, "student-1",
+                RELEASE_ID, instanceStatus, null);
+        instance.attachTeachingContext("COURSE_ASSIGNMENT", asg.getId(), submission.getId());
+        submission.attachInstance(instance.getId());
+        submissionStore.put(submission.getId(), submission);
+        instanceStore.put(instance.getId(), instance);
+        when(instances.findById(instance.getId())).thenReturn(Optional.of(instance));
+        return submission;
+    }
+
+    @Test
+    void submitRequiresCompletedInstanceByDefault() {
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        SubmissionEntity running = inProgressSubmission(assignment, "RUNNING");
+        assertThatThrownBy(() -> service.submit(running.getId(), null))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo("SUBMISSION_GATE_NOT_MET");
+                    assertThat(e.details().get("blockingChecks")).isEqualTo(List.of("TASK_COMPLETED"));
+                    assertThat(e.details().get("recoveryAction")).isEqualTo("RETURN_TO_LAB");
+                });
+
+        // 完成后可提交
+        instanceStore.values().forEach(i -> i.transitionTo("COMPLETED"));
+        var view = service.submit(running.getId(), null);
+        assertThat(view.status()).isEqualTo("SUBMITTED");
+        assertThat(view.late()).isFalse();
+    }
+
+    @Test
+    void submitWithoutInstanceRejected() {
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        SubmissionEntity submission = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                assignment.getId(), STUDENT_ID);
+        submissionStore.put(submission.getId(), submission);
+        assertThatThrownBy(() -> service.submit(submission.getId(), null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("SUBMISSION_GATE_NOT_MET"));
+    }
+
+    @Test
+    void submitAfterDeadlineRejectedAndLateWindowMarked() {
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        java.time.Instant now = java.time.Instant.now();
+        // 无迟交窗口：dueAt 过后一律拒绝
+        AssignmentEntity strict = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "严格截止", RELEASE_ID, null, null, now.minusSeconds(3600), null, 100, null, null, ADMIN_ID);
+        when(assignments.findById(strict.getId())).thenReturn(Optional.of(strict));
+        SubmissionEntity s1 = inProgressSubmission(strict, "COMPLETED");
+        assertThatThrownBy(() -> service.submit(s1.getId(), null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("SUBMISSION_CLOSED"));
+
+        // 有迟交窗口：dueAt 后、lateUntil 前允许但标记 late
+        AssignmentEntity lenient = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "允许迟交", RELEASE_ID, null, null, now.minusSeconds(3600), now.plusSeconds(3600),
+                100, null, null, ADMIN_ID);
+        when(assignments.findById(lenient.getId())).thenReturn(Optional.of(lenient));
+        SubmissionEntity s2 = inProgressSubmission(lenient, "COMPLETED");
+        var view = service.submit(s2.getId(), null);
+        assertThat(view.status()).isEqualTo("SUBMITTED");
+        assertThat(view.late()).isTrue();
+    }
+
+    @Test
+    void closedOfferingCannotSubmit() {
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        SubmissionEntity submission = inProgressSubmission(assignment, "COMPLETED");
+        offering.close();
+        assertThatThrownBy(() -> service.submit(submission.getId(), null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("SUBMISSION_OFFERING_CLOSED"));
+    }
+
+    @Test
+    void startAssignmentRejectsNotYetOpenAndClosedWindows() {
+        assignment.publish();
+        addLearner();
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        java.time.Instant now = java.time.Instant.now();
+
+        // 未到开放时间
+        AssignmentEntity future = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "未开放", RELEASE_ID, null, now.plusSeconds(3600), now.plusSeconds(7200), null,
+                100, null, null, ADMIN_ID);
+        future.publish();
+        when(assignments.findById(future.getId())).thenReturn(Optional.of(future));
+        assertThatThrownBy(() -> service.startAssignment(future.getId(), null, null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("ASSIGNMENT_NOT_OPEN"));
+
+        // 已过关闭点（dueAt 且无迟交窗口）
+        AssignmentEntity past = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "已截止", RELEASE_ID, null, null, now.minusSeconds(60), null, 100, null, null, ADMIN_ID);
+        past.publish();
+        when(assignments.findById(past.getId())).thenReturn(Optional.of(past));
+        assertThatThrownBy(() -> service.startAssignment(past.getId(), null, null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("ASSIGNMENT_CLOSED"));
+
+        // 开课 CLOSED 不可启动
+        AssignmentEntity other = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "开课关闭", RELEASE_ID, null, null, 100, ADMIN_ID);
+        other.publish();
+        when(assignments.findById(other.getId())).thenReturn(Optional.of(other));
+        offering.close();
+        assertThatThrownBy(() -> service.startAssignment(other.getId(), null, null))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.code()).isEqualTo("ASSIGNMENT_OFFERING_CLOSED"));
+    }
+
+    // ---------- BE-001 / 权限底座：学员不得读取 DRAFT ----------
+
+    @Test
+    void learnerCannotSeeDraftAssignments() {
+        addLearner();
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        // assignment 仍是 DRAFT → 学员视图应为空
+        assertThat(service.listAssignments(offering.getId())).isEmpty();
+        // 发布后学员可见
+        assignment.publish();
+        assertThat(service.listAssignments(offering.getId())).hasSize(1);
+        // staff 全量可见（含 DRAFT）
+        assignment.close();
+        AssignmentEntity draft = new AssignmentEntity(UUID.randomUUID(), TENANT, offering.getId(),
+                "草稿", RELEASE_ID, null, null, 100, ADMIN_ID);
+        when(assignments.findByTenantIdAndOfferingIdOrderByCreatedAtDesc(any(), any()))
+                .thenAnswer(inv -> List.of(assignment, draft));
+        setContext(ADMIN_ID, "admin", Set.of(PermissionService.COURSE_MANAGE));
+        assertThat(service.listAssignments(offering.getId())).hasSize(2);
     }
 
     // ---------- 跨租户 ----------
@@ -272,6 +453,7 @@ class TeachingServiceTest {
 
     private static void setContext(UUID userId, String username, Set<String> permissions) {
         TenantContext.set(new TenantContext(userId, username, "STUDENT", TENANT, "school-a",
-                "EDUCATION", UUID.randomUUID(), List.of(), permissions, Set.of()));
+                "EDUCATION", UUID.randomUUID(), List.of(), permissions,
+                Set.of("COURSE_MANAGEMENT", "ASSIGNMENT_MANAGEMENT", "REPORT_GRADING")));
     }
 }

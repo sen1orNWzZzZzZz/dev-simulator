@@ -37,6 +37,10 @@ public class GradeEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
+    @jakarta.persistence.Version
+    @Column(name = "version", nullable = false)
+    private long version;
+
     protected GradeEntity() {
     }
 

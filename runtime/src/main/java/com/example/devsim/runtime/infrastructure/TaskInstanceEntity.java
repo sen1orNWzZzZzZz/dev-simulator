@@ -99,8 +99,20 @@ public class TaskInstanceEntity {
     public UUID getAssignmentId() { return assignmentId; }
     public UUID getSubmissionId() { return submissionId; }
 
-    /** ADR-003 P4：绑定教学上下文（assignment/submission 必须与实例同租户，服务层保证）。 */
+    /**
+     * ADR-003 P4：绑定教学上下文（assignment/submission 必须与实例同租户，服务层保证）。
+     * BE-001：一个实例只能绑定一个 Attempt——重复绑定同一 submission 是幂等重放（放行），
+     * 绑定到不同 assignment/submission 说明实例复用越界，直接拒绝（非法状态，属服务端 bug）。
+     */
     public void attachTeachingContext(String usagePurpose, UUID assignmentId, UUID submissionId) {
+        if (this.submissionId != null && !this.submissionId.equals(submissionId)) {
+            throw new IllegalStateException(
+                    "Instance " + id + " already bound to submission " + this.submissionId);
+        }
+        if (this.assignmentId != null && !this.assignmentId.equals(assignmentId)) {
+            throw new IllegalStateException(
+                    "Instance " + id + " already bound to assignment " + this.assignmentId);
+        }
         this.usagePurpose = usagePurpose;
         this.assignmentId = assignmentId;
         this.submissionId = submissionId;

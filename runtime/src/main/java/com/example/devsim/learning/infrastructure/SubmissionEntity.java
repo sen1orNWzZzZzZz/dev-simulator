@@ -32,8 +32,16 @@ public class SubmissionEntity {
     @Column(nullable = false)
     private String status = "IN_PROGRESS";
 
+    /** BE-001：迟交标记（dueAt 之后、lateUntil 之内提交）。 */
+    @Column(name = "late", nullable = false)
+    private boolean late;
+
     @Column(name = "submitted_at")
     private Instant submittedAt;
+
+    @jakarta.persistence.Version
+    @Column(name = "version", nullable = false)
+    private long version;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
@@ -57,15 +65,18 @@ public class SubmissionEntity {
     public UUID getUserId() { return userId; }
     public UUID getTaskInstanceId() { return taskInstanceId; }
     public String getStatus() { return status; }
+    public boolean isLate() { return late; }
     public Instant getSubmittedAt() { return submittedAt; }
+    public long getVersion() { return version; }
 
     public void attachInstance(UUID taskInstanceId) {
         this.taskInstanceId = taskInstanceId;
         this.updatedAt = Instant.now();
     }
 
-    public void submit() {
+    public void submit(boolean late) {
         this.status = "SUBMITTED";
+        this.late = late;
         this.submittedAt = Instant.now();
         this.updatedAt = Instant.now();
     }

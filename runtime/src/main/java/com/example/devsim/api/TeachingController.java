@@ -87,10 +87,11 @@ public class TeachingController {
 
     @PostMapping("/offerings/{offeringId}/assignments")
     public ApiResponse<TeachingService.AssignmentView> createAssignment(
-            @PathVariable UUID offeringId, @RequestBody AssignmentRequest body,
+            @PathVariable UUID offeringId, @RequestBody @jakarta.validation.Valid AssignmentRequest body,
             HttpServletRequest request) {
         return ApiResponse.of(teaching.createAssignment(offeringId, body.title(), body.releaseId(),
-                body.instructions(), body.dueAt(), body.maxScore(), request), request);
+                body.instructions(), body.availableAt(), body.dueAt(), body.lateUntil(),
+                body.maxScore(), body.attemptLimit(), body.submitPolicy(), request), request);
     }
 
     @PostMapping("/assignments/{assignmentId}:publish")
@@ -152,8 +153,15 @@ public class TeachingController {
     public record OfferingMemberRequest(String username, String role) {
     }
 
-    public record AssignmentRequest(String title, UUID releaseId, String instructions,
-                                    Instant dueAt, Integer maxScore) {
+    public record AssignmentRequest(
+            @jakarta.validation.constraints.NotBlank String title,
+            @jakarta.validation.constraints.NotNull UUID releaseId,
+            @jakarta.validation.constraints.Size(max = 4096) String instructions,
+            Instant availableAt, Instant dueAt, Instant lateUntil,
+            @jakarta.validation.constraints.Positive Integer maxScore,
+            @jakarta.validation.constraints.Positive Integer attemptLimit,
+            @jakarta.validation.constraints.Pattern(regexp = "REQUIRE_COMPLETED|ALLOW_INCOMPLETE")
+            String submitPolicy) {
     }
 
     public record GradeRequest(BigDecimal score, String comment) {
