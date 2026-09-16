@@ -30,8 +30,14 @@ import java.util.UUID;
 
 /**
  * M2 authoring flow: validate → digest → DRAFT candidate + IMPORT audit row.
- * Publishing is a separate reviewed action in TaskReviewService (docs §9.1);
- * the same digest always maps to the same immutable release row.
+ * Publishing is a separate reviewed action in TaskReviewService (docs §9.1).
+ *
+ * BE-003（实施方案 §7.4）：
+ * - package digest 覆盖规范化后的完整任务包（task.yaml + starter/fixtures/tests 等），
+ *   任一有效文件字节变化都会改变 digest；
+ * - release 去重边界为 (tenantId, packageDigest)——不同租户导入相同任务包各自持有
+ *   独立 release（状态机互不影响），物理 blob 经 artifact store 全局去重共享；
+ * - 制品在导入时复制进只读 artifact store，发布后的启动/复检不再回读作者源目录。
  */
 @Service
 @Profile("!cli")
@@ -44,19 +50,24 @@ public class TaskAuthoringService {
     private final TaskDefinitionRepository definitions;
     private final TaskReleaseRepository releases;
     private final TaskReviewRepository reviews;
+    private final TaskPackageManifestBuilder manifestBuilder;
+    private final ReleaseArtifactStore artifactStore;
     private final ObjectMapper objectMapper;
     /** 允许导入的主机目录根（空 = 不限制，仅开发用；生产必须配置，见 deploy/README）。 */
     private final List<Path> allowedRoots;
 
     public TaskAuthoringService(TaskPackageValidator validator, TaskYamlLoader loader,
                                 TaskDefinitionRepository definitions, TaskReleaseRepository releases,
-                                TaskReviewRepository reviews, ObjectMapper objectMapper,
+                                TaskReviewRepository reviews, TaskPackageManifestBuilder manifestBuilder,
+                                ReleaseArtifactStore artifactStore, ObjectMapper objectMapper,
                                 @Value("${devsim.task-package-roots:}") String allowedRoots) {
         this.validator = validator;
         this.loader = loader;
         this.definitions = definitions;
         this.releases = releases;
         this.reviews = reviews;
+        this.manifestBuilder = manifestBuilder;
+        this.artifactStore = artifactStore;
         this.objectMapper = objectMapper;
         this.allowedRoots = Arrays.stream(allowedRoots.split(","))
                 .map(String::trim).filter(s -> !s.isEmpty())
@@ -69,24 +80,44 @@ public class TaskAuthoringService {
 
     @Transactional
     public ImportResult importPackage(Path packageDir, String actor) {
-        // ADR-003：导入产出的 definition/release 归属当前工作空间租户
-        UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         Path normalized = packageDir.toAbsolutePath().normalize();
         if (!allowedRoots.isEmpty() && allowedRoots.stream().noneMatch(normalized::startsWith)) {
             // P2 安全边界：TASK_AUTHOR 不得借导入读取服务器任意目录
             throw ApiException.badRequest("TASK_PACKAGE_DIR_FORBIDDEN",
                     "Import dir must be under configured task-package roots");
         }
+        return doImport(normalized, actor);
+    }
+
+    /**
+     * ZIP 上传导入（BE-003）：内容已由 SecureZipExtractor 安全解压到服务端临时目录，
+     * 不再适用"客户端指定主机目录"的 allowedRoots 校验；其余流程与目录导入一致。
+     */
+    @Transactional
+    public ImportResult importExtractedPackage(Path extractedDir, String actor) {
+        return doImport(extractedDir.toAbsolutePath().normalize(), actor);
+    }
+
+    private ImportResult doImport(Path packageDir, String actor) {
+        // ADR-003：导入产出的 definition/release 归属当前工作空间租户
+        UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         ValidationReport report = validator.validatePackage(packageDir);
         if (!report.isValid()) {
             throw new TaskValidationException(report.issues());
         }
         try {
+            // BE-003：先建全包 manifest/digest（覆盖 starter/fixtures/tests），再入只读仓
+            var manifest = manifestBuilder.build(packageDir);
+            var artifact = artifactStore.ensureStored(packageDir, manifest);
+
             Path taskYaml = packageDir.resolve("task.yaml").toAbsolutePath().normalize();
             String yaml = Files.readString(taskYaml);
             String digest = sha256(yaml);
+            String packageDigest = manifest.packageDigest();
 
-            var existing = releases.findByDigest(digest);
+            // BE-003：去重边界为租户内 (tenantId, packageDigest)——其他租户的 release
+            // 既不返回也不修改（V14 唯一索引 uk_task_release_package 兜底并发）。
+            var existing = releases.findByTenantIdAndPackageDigest(tenantId, packageDigest);
             if (existing.isPresent()) {
                 TaskReleaseEntity release = existing.get();
                 if ("REJECTED".equals(release.getStatus())) {
@@ -120,9 +151,11 @@ public class TaskAuthoringService {
                         "Version " + def.metadata().version() + " of task " + taskKey + " already exists");
             }
 
-            TaskReleaseEntity release = releases.save(new TaskReleaseEntity(
+            TaskReleaseEntity release = new TaskReleaseEntity(
                     UUID.randomUUID(), tenantId, definition.getId(), def.metadata().version(),
-                    def.apiVersion(), digest, objectMapper.writeValueAsString(tree)));
+                    def.apiVersion(), digest, objectMapper.writeValueAsString(tree));
+            release.bindArtifact(packageDigest, artifact.getId());
+            releases.save(release);
             recordReview(release.getId(), tenantId, "IMPORT", actor, "NEW", "DRAFT",
                     "Imported " + packageDir, null);
             return new ImportResult(release.getId(), digest, false, "DRAFT");

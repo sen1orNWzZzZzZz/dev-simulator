@@ -31,9 +31,17 @@ public class TaskReleaseEntity {
     @Column(name = "api_version", nullable = false)
     private String apiVersion;
 
-    /** SHA-256 of the normalized task.yaml; unique across all releases. */
-    @Column(nullable = false, unique = true)
+    /** task.yaml 的 SHA-256（定义 digest，兼容保留；BE-003 起去重语义由 packageDigest 承担）。 */
+    @Column(nullable = false)
     private String digest;
+
+    /** BE-003：规范化全包 SHA-256（覆盖 starter/fixtures/tests 等全部有效文件）；历史行为 null。 */
+    @Column(name = "package_digest")
+    private String packageDigest;
+
+    /** BE-003：不可变制品快照（发布后实例启动/评审复检只读该快照）。 */
+    @Column(name = "artifact_id")
+    private UUID artifactId;
 
     @Column(name = "definition_json", nullable = false, columnDefinition = "jsonb")
     @JdbcTypeCode(SqlTypes.JSON)
@@ -62,12 +70,20 @@ public class TaskReleaseEntity {
         this.definitionJson = definitionJson;
     }
 
+    /** BE-003：绑定全包 digest 与制品快照（导入路径必须设置，历史行为 null）。 */
+    public void bindArtifact(String packageDigest, UUID artifactId) {
+        this.packageDigest = packageDigest;
+        this.artifactId = artifactId;
+    }
+
     public UUID getId() { return id; }
     public UUID getTenantId() { return tenantId; }
     public UUID getTaskDefinitionId() { return taskDefinitionId; }
     public String getVersion() { return version; }
     public String getApiVersion() { return apiVersion; }
     public String getDigest() { return digest; }
+    public String getPackageDigest() { return packageDigest; }
+    public UUID getArtifactId() { return artifactId; }
     public String getDefinitionJson() { return definitionJson; }
     public String getStatus() { return status; }
     public Instant getPublishedAt() { return publishedAt; }

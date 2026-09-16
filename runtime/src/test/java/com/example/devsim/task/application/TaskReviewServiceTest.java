@@ -104,8 +104,10 @@ class TaskReviewServiceTest {
         var tenantService = mock(com.example.devsim.tenant.application.TenantService.class);
         when(tenantService.platformTenantId()).thenReturn(TENANT);
         TaskCatalogService catalog = new TaskCatalogService(releases, new TaskYamlLoader(), tenantService);
-        service = new TaskReviewService(releases, definitions, reviews, validator, catalog, tenantService,
-                new ObjectMapper());
+        ReleaseArtifactStore artifactStore = mock(ReleaseArtifactStore.class);
+        when(artifactStore.snapshotPathOf(any())).thenReturn(null); // 历史 release 无 artifact，走兼容路径
+        service = new TaskReviewService(releases, definitions, reviews, validator, catalog, artifactStore,
+                tenantService, new ObjectMapper());
     }
 
     @Test

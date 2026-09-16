@@ -46,19 +46,23 @@ public class InstanceProvisioner {
     private final TaskReleaseRepository releases;
     private final TaskDefinitionRepository definitions;
     private final TaskCatalogService catalog;
+    private final com.example.devsim.task.application.ReleaseArtifactStore artifactStore;
     private final SandboxCoordinator sandboxCoordinator;
     private final EventPublisher events;
     private final ActivityRecorder activity;
 
     public InstanceProvisioner(TaskInstanceRepository instances, StepInstanceRepository steps,
                                TaskReleaseRepository releases, TaskDefinitionRepository definitions,
-                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
+                               TaskCatalogService catalog,
+                               com.example.devsim.task.application.ReleaseArtifactStore artifactStore,
+                               SandboxCoordinator sandboxCoordinator,
                                EventPublisher events, ActivityRecorder activity) {
         this.instances = instances;
         this.steps = steps;
         this.releases = releases;
         this.definitions = definitions;
         this.catalog = catalog;
+        this.artifactStore = artifactStore;
         this.sandboxCoordinator = sandboxCoordinator;
         this.events = events;
         this.activity = activity;
@@ -83,7 +87,11 @@ public class InstanceProvisioner {
         try {
             TaskReleaseEntity release = releases.findById(instance.getReleaseId()).orElseThrow();
             TaskDefinition def = catalog.loadDefinition(release);
-            String packageDir = definitions.findById(release.getTaskDefinitionId())
+            // BE-003：已发布实例只从 artifact store 的只读快照启动；作者源目录的后续
+            // 修改不得影响运行内容。无 artifact 的历史 release 回退到登记目录（兼容期）。
+            Path snapshot = artifactStore.snapshotPathOf(release);
+            String packageDir = snapshot != null ? snapshot.toString()
+                    : definitions.findById(release.getTaskDefinitionId())
                     .map(d -> d.getPackageDir()).orElse(null);
 
             SandboxHandle handle = sandboxCoordinator.provision(instanceId, instance.getTenantId(),

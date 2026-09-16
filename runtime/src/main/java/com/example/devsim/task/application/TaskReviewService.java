@@ -42,12 +42,13 @@ public class TaskReviewService {
     private final TaskReviewRepository reviews;
     private final TaskPackageValidator validator;
     private final TaskCatalogService catalog;
+    private final ReleaseArtifactStore artifactStore;
     private final com.example.devsim.tenant.application.TenantService tenantService;
     private final ObjectMapper objectMapper;
 
     public TaskReviewService(TaskReleaseRepository releases, TaskDefinitionRepository definitions,
                              TaskReviewRepository reviews, TaskPackageValidator validator,
-                             TaskCatalogService catalog,
+                             TaskCatalogService catalog, ReleaseArtifactStore artifactStore,
                              com.example.devsim.tenant.application.TenantService tenantService,
                              ObjectMapper objectMapper) {
         this.releases = releases;
@@ -55,6 +56,7 @@ public class TaskReviewService {
         this.reviews = reviews;
         this.validator = validator;
         this.catalog = catalog;
+        this.artifactStore = artifactStore;
         this.tenantService = tenantService;
         this.objectMapper = objectMapper;
     }
@@ -63,6 +65,7 @@ public class TaskReviewService {
     @Transactional
     public ReleaseView submit(UUID releaseId, String actor) {
         TaskReleaseEntity release = loadRelease(releaseId);
+        requireMutableScope(release);
         TaskDefinitionEntity definition = loadDefinition(release);
         transition(release, Status.VALIDATING);
         definition.setStatus("VALIDATING");
@@ -90,6 +93,7 @@ public class TaskReviewService {
     @Transactional
     public ReleaseView approve(UUID releaseId, String actor) {
         TaskReleaseEntity release = loadRelease(releaseId);
+        requireMutableScope(release);
         TaskDefinitionEntity definition = loadDefinition(release);
         transition(release, Status.PUBLISHED);
         release.markPublished();
@@ -106,6 +110,7 @@ public class TaskReviewService {
             throw ApiException.badRequest("TASK_REVIEW_REASON_REQUIRED", "Reject requires a reason");
         }
         TaskReleaseEntity release = loadRelease(releaseId);
+        requireMutableScope(release);
         TaskDefinitionEntity definition = loadDefinition(release);
         String from = release.getStatus();
         transition(release, Status.REJECTED);
@@ -119,6 +124,7 @@ public class TaskReviewService {
     @Transactional
     public void deprecate(String taskKey, String actor) {
         TaskDefinitionEntity definition = resolveDefinition(taskKey);
+        requireMutableScope(definition);
         if (!"PUBLISHED".equals(definition.getStatus())) {
             throw ApiException.conflict("Only PUBLISHED tasks can be deprecated",
                     Map.of("currentStatus", definition.getStatus()));
@@ -137,6 +143,7 @@ public class TaskReviewService {
     @Transactional
     public void archive(String taskKey, String actor) {
         TaskDefinitionEntity definition = resolveDefinition(taskKey);
+        requireMutableScope(definition);
         if (!"DEPRECATED".equals(definition.getStatus())) {
             throw ApiException.conflict("Only DEPRECATED tasks can be archived",
                     Map.of("currentStatus", definition.getStatus()));
@@ -223,7 +230,13 @@ public class TaskReviewService {
     // ---- internals ----
 
     private ValidationReport runValidation(TaskReleaseEntity release, TaskDefinitionEntity definition) {
-        // 优先对任务包目录跑（含 fixtures/结构检查）；目录不在则退化为固化快照的 YAML 校验
+        // BE-003：优先对 artifact store 的只读快照跑复检（发布内容以快照为准，
+        // 作者源目录的后续修改不影响评审结论）；历史 release 回退到登记目录，
+        // 目录不在则退化为固化快照的 YAML 校验。
+        java.nio.file.Path snapshot = artifactStore.snapshotPathOf(release);
+        if (snapshot != null && Files.isRegularFile(snapshot.resolve("task.yaml"))) {
+            return validator.validatePackage(snapshot);
+        }
         String packageDir = definition.getPackageDir();
         if (packageDir != null && Files.isRegularFile(Path.of(packageDir).resolve("task.yaml"))) {
             return validator.validatePackage(Path.of(packageDir));
@@ -258,6 +271,26 @@ public class TaskReviewService {
             throw ApiException.notFound("TASK_DEF_NOT_FOUND", "Release not found: " + releaseId);
         }
         return release;
+    }
+
+    /**
+     * Epic 0 权限底座：平台公共 release/definition 只读共享——普通租户成员不得
+     * 提交评审/批准/驳回/弃用/归档平台内容（写操作仅限平台管理员或属主租户）。
+     */
+    private void requireMutableScope(TaskReleaseEntity release) {
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        if (!ctx.isPlatformAdmin() && !ctx.tenantId().equals(release.getTenantId())) {
+            throw new ApiException("RELEASE_PLATFORM_READ_ONLY", org.springframework.http.HttpStatus.FORBIDDEN,
+                    "Platform-shared releases are read-only for tenant members", null);
+        }
+    }
+
+    private void requireMutableScope(TaskDefinitionEntity definition) {
+        var ctx = com.example.devsim.tenant.application.TenantContext.require();
+        if (!ctx.isPlatformAdmin() && !ctx.tenantId().equals(definition.getTenantId())) {
+            throw new ApiException("RELEASE_PLATFORM_READ_ONLY", org.springframework.http.HttpStatus.FORBIDDEN,
+                    "Platform-shared tasks are read-only for tenant members", null);
+        }
     }
 
     private TaskDefinitionEntity loadDefinition(TaskReleaseEntity release) {
@@ -365,11 +398,24 @@ public class TaskReviewService {
 
     private ReleaseView toView(TaskReleaseEntity r) {
         return new ReleaseView(r.getId(), r.getVersion(), r.getStatus(), r.getDigest(),
-                r.getPublishedAt() == null ? null : r.getPublishedAt().toString(), r.getTaskDefinitionId());
+                r.getPublishedAt() == null ? null : r.getPublishedAt().toString(), r.getTaskDefinitionId(),
+                allowedActions(r.getStatus()));
+    }
+
+    /**
+     * Epic 0：状态机由后端单一权威输出——前端只渲染 allowedActions，
+     * 不得自行复制发布规则（VALIDATING 不暴露任何决策动作）。
+     */
+    static List<String> allowedActions(String status) {
+        return switch (Status.valueOf(status)) {
+            case DRAFT, REJECTED -> List.of("SUBMIT");
+            case TESTED -> List.of("APPROVE", "REJECT");
+            case VALIDATING, PUBLISHED, DEPRECATED, ARCHIVED -> List.of();
+        };
     }
 
     public record ReleaseView(UUID releaseId, String version, String status, String digest,
-                              String publishedAt, UUID taskDefinitionId) {
+                              String publishedAt, UUID taskDefinitionId, List<String> allowedActions) {
     }
 
     public record DefinitionView(String taskKey, String title, String status,
