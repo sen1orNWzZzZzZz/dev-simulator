@@ -1,11 +1,58 @@
-/* 设计 token 沿用 docs/index.html 交互稿（暗色 + JetBrains Mono） */
+/* FE-001 设计令牌：以 docs/frontend-redesign-prototype-v2.html 为视觉基线。
+   上层变量名保持既有页面兼容（--panel/--accent 等），色值对齐 v2 稿。 */
 :root {
-  --bg: #0d0d0d; --panel: #111111; --panel2: #161616; --border: #222222;
-  --text: #cccccc; --muted: #666666; --faint: #3a3a3a; --white: #f2f2f2;
-  --accent: #5eead4; --accent-dim: #5eead422;
-  --pass: #4ade80; --fail: #fbbf24; --error: #a78bfa; --timeout: #fb923c;
-  --blocked: #f87171; --info: #7dd3fc;
-  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Microsoft YaHei', monospace;
+  color-scheme: dark;
+
+  /* v2 基准色板 */
+  --v2-bg: #07101c;
+  --v2-bg-soft: #0a1524;
+  --v2-surface: #0d1b2b;
+  --v2-surface-2: #122338;
+  --v2-surface-3: #172b43;
+  --v2-border: #263c55;
+  --v2-border-strong: #37526f;
+  --v2-text: #f1f6fb;
+  --v2-text-2: #b7c5d6;
+  --v2-text-3: #7f93a9;
+  --v2-brand: #5eead4;
+  --v2-brand-strong: #2dd4bf;
+  --v2-brand-soft: rgba(94, 234, 212, .12);
+  --v2-blue: #78a9ff;
+  --v2-blue-soft: rgba(120, 169, 255, .13);
+  --v2-success: #72e59a;
+  --v2-success-soft: rgba(114, 229, 154, .12);
+  --v2-warning: #f5c76b;
+  --v2-warning-soft: rgba(245, 199, 107, .12);
+  --v2-danger: #ff858c;
+  --v2-danger-soft: rgba(255, 133, 140, .12);
+  --v2-purple: #b9a1ff;
+
+  /* 几何与字体（v2） */
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo,
+    'PingFang SC', 'Microsoft YaHei', monospace;
+
+  /* 兼容映射：既有页面使用的语义变量 */
+  --bg: var(--v2-bg);
+  --panel: var(--v2-surface);
+  --panel2: var(--v2-surface-2);
+  --border: var(--v2-border);
+  --text: var(--v2-text-2);
+  --muted: var(--v2-text-3);
+  --faint: var(--v2-border-strong);
+  --white: var(--v2-text);
+  --accent: var(--v2-brand);
+  --accent-dim: var(--v2-brand-soft);
+  --pass: var(--v2-success);
+  --fail: var(--v2-warning);
+  --error: var(--v2-purple);
+  --timeout: var(--v2-warning);
+  --blocked: var(--v2-danger);
+  --info: var(--v2-blue);
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -18,9 +65,18 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 button { font-family: var(--mono); cursor: pointer; }
 
+/* 无障碍：跳转主内容链接（AppShell 挂载点） */
+.skip-link {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  background: var(--v2-surface-2); color: var(--white);
+  padding: 8px 16px; border-radius: var(--radius-sm); text-decoration: none;
+}
+.skip-link:focus { left: 8px; top: 8px; }
+
 .btn {
   background: transparent; border: 1px solid var(--border); color: var(--text);
   padding: 6px 14px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+  border-radius: var(--radius-sm);
   transition: all .15s;
 }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -28,23 +84,25 @@ button { font-family: var(--mono); cursor: pointer; }
 .btn-primary { border-color: var(--accent); color: var(--accent); }
 .btn-primary:hover { background: var(--accent-dim); }
 .btn-danger { border-color: var(--blocked); color: var(--blocked); }
-.btn-danger:hover { background: #f8717118; }
+.btn-danger:hover { background: var(--v2-danger-soft); }
 
 .badge {
   display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
   border: 1px solid var(--border); font-size: 10px; letter-spacing: .08em;
+  border-radius: var(--radius-sm);
   color: var(--muted); white-space: nowrap;
 }
 .badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge.b-run { color: var(--pass); border-color: #4ade8044; }
-.badge.b-prov { color: var(--info); border-color: #7dd3fc44; }
-.badge.b-blocked { color: var(--blocked); border-color: #f8717144; }
-.badge.b-done { color: var(--accent); border-color: #5eead444; }
-.badge.b-fail { color: var(--fail); border-color: #fbbf2444; }
-.badge.b-error { color: var(--error); border-color: #a78bfa44; }
+.badge.b-run { color: var(--pass); border-color: rgba(114, 229, 154, .27); }
+.badge.b-prov { color: var(--info); border-color: rgba(120, 169, 255, .27); }
+.badge.b-blocked { color: var(--blocked); border-color: rgba(255, 133, 140, .27); }
+.badge.b-done { color: var(--accent); border-color: rgba(94, 234, 212, .27); }
+.badge.b-fail { color: var(--fail); border-color: rgba(245, 199, 107, .27); }
+.badge.b-error { color: var(--error); border-color: rgba(185, 161, 255, .27); }
 
 .card {
   background: var(--panel); border: 1px solid var(--border); padding: 16px;
+  border-radius: var(--radius);
 }
 .muted { color: var(--muted); }
 

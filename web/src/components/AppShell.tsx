@@ -2,9 +2,13 @@ import { Link, Outlet, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
+import { PermissionGate } from './PermissionGate';
 
-/** 全局壳：按角色渲染导航 + 工作空间切换（ADR-003）+ 当前用户/登出。 */
-export function AppLayout() {
+/**
+ * FE-001 应用壳（由 AppLayout 演进）：跳转主内容链接（a11y）+ 按角色/能力渲染导航
+ * + 工作空间切换（切换逻辑在 useAuth.switchTenant：清缓存 + 回默认首页）+ 邀请横幅。
+ */
+export function AppShell() {
   const { user, hasRole, hasWorkspaceRole, currentTenant, switchTenant, logout } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -32,6 +36,7 @@ export function AppLayout() {
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <a className="skip-link" href="#main-content">跳到主内容</a>
       <nav style={{
         display: 'flex', alignItems: 'center', gap: 20, padding: '10px 24px',
         borderBottom: '1px solid var(--border)', background: 'var(--panel)', flexShrink: 0,
@@ -40,19 +45,21 @@ export function AppLayout() {
           DEV SIMULATOR
         </Link>
         <Link to="/catalog" style={linkStyle}>任务目录</Link>
-        {hasRole('TASK_AUTHOR') && <Link to="/authoring/tasks" style={linkStyle}>我的任务</Link>}
-        {hasRole('TASK_REVIEWER', 'PLATFORM_ADMIN') && (
+        <PermissionGate roles={['TASK_AUTHOR']}>
+          <Link to="/authoring/tasks" style={linkStyle}>我的任务</Link>
+        </PermissionGate>
+        <PermissionGate roles={['TASK_REVIEWER', 'PLATFORM_ADMIN']}>
           <Link to="/admin/review" style={linkStyle}>评审队列</Link>
-        )}
-        {hasRole('TASK_AUTHOR', 'TASK_REVIEWER', 'PLATFORM_ADMIN') && (
+        </PermissionGate>
+        <PermissionGate roles={['TASK_AUTHOR', 'TASK_REVIEWER', 'PLATFORM_ADMIN']}>
           <Link to="/admin/versions" style={linkStyle}>版本管理</Link>
-        )}
-        {hasRole('INSTRUCTOR', 'PLATFORM_ADMIN') && (
+        </PermissionGate>
+        <PermissionGate roles={['INSTRUCTOR', 'PLATFORM_ADMIN']}>
           <Link to="/admin/instances" style={linkStyle}>实例观察</Link>
-        )}
-        {hasRole('PLATFORM_ADMIN') && (
+        </PermissionGate>
+        <PermissionGate roles={['PLATFORM_ADMIN']}>
           <Link to="/admin/tenants" style={linkStyle}>租户管理</Link>
-        )}
+        </PermissionGate>
         {(hasRole('PLATFORM_ADMIN') || hasWorkspaceRole('TENANT_ADMIN', 'PERSONAL_OWNER')) && (
           <Link to="/tenant/members" style={linkStyle}>成员管理</Link>
         )}
@@ -78,6 +85,7 @@ export function AppLayout() {
             className="btn"
             style={{ fontFamily: 'var(--mono)', fontSize: 11 }}
             title="切换工作空间"
+            aria-label="切换工作空间"
             value={currentTenant.tenantId}
             onChange={(e) => switchTenant(e.target.value)}
           >
@@ -108,7 +116,7 @@ export function AppLayout() {
           ))}
         </div>
       )}
-      <div style={{ flex: 1, overflow: 'auto' }}>
+      <div id="main-content" style={{ flex: 1, overflow: 'auto' }}>
         <Outlet />
       </div>
     </div>
