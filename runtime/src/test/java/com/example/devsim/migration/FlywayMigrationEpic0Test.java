@@ -21,14 +21,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Epic 0：V13/V14/V15 migration 真库校验（Testcontainers + Flyway 全量迁移）。
+ * Epic 0：V13/V14/V15/V16 migration 真库校验（Testcontainers + Flyway 全量迁移）。
  * 本机无 Docker 时整体跳过；CI 必须运行。
  * 覆盖：唯一约束 uk_task_release_package（租户隔离）、uk_submission_instance（一实例一 Attempt）、
- * assignment 不变量 CHECK（max_score>0 / attempt_limit>=1 / 时间序）、failed_attempt_count 默认与回填列存在。
+ * assignment 不变量 CHECK（max_score>0 / attempt_limit>=1 / 时间序）、failed_attempt_count 默认与回填列存在、
+ * V16 平台公共 Release 跨租户可绑定（release_id 仅普通 FK，可见性由服务层强制）。
  */
 @SpringBootTest(classes = {DataSourceAutoConfiguration.class, FlywayAutoConfiguration.class})
 @Testcontainers(disabledWithoutDocker = true)
-class FlywayMigrationEpic0IT {
+class FlywayMigrationEpic0Test {
 
     @Container
     @SuppressWarnings("resource") // Testcontainers 生命周期由 JUnit 扩展管理
@@ -138,6 +139,33 @@ class FlywayMigrationEpic0IT {
             insertAssignmentRaw(c, TENANT_A, offeringId, releaseId,
                     100, 2, "2026-09-10 00:00:00+00", "2026-09-20 00:00:00+00",
                     "2026-09-25 00:00:00+00");
+        }
+    }
+
+    /**
+     * V16 评审整改：平台租户的公共 Release 可被其他租户的作业绑定——
+     * release_id 只保留普通 FK（引用完整性），跨作用域可见性由服务层强制。
+     */
+    @Test
+    void assignmentCanBindPlatformReleaseAcrossTenants(DataSource ds) throws Exception {
+        ensureTenantsAndUser(ds);
+        try (Connection c = ds.getConnection()) {
+            // 平台租户（V9 播种 code='platform'）
+            UUID platformTenant;
+            try (Statement st = c.createStatement();
+                 ResultSet rs = st.executeQuery("select id from tenant where code = 'platform'")) {
+                assertThat(rs.next()).as("platform tenant seeded by V9").isTrue();
+                platformTenant = (UUID) rs.getObject(1);
+            }
+            UUID platformDef = UUID.randomUUID();
+            insertTaskDefinition(c, platformDef, platformTenant);
+            UUID platformRelease = insertRelease(c, platformDef, platformTenant, "digest-platform", null);
+
+            // 租户 A 的作业绑定平台 release：V16 之前被 fk_assignment_release_tenant 拒绝
+            UUID programId = insertProgram(c, TENANT_A);
+            UUID offeringId = insertOffering(c, TENANT_A, programId);
+            UUID assignmentId = insertAssignment(c, TENANT_A, offeringId, platformRelease);
+            assertThat(assignmentId).isNotNull();
         }
     }
 
