@@ -46,9 +46,11 @@ class MemberLifecycleServiceTest {
     private final TenantAdminService adminService = mock(TenantAdminService.class);
     private final ProfileService profileService = mock(ProfileService.class);
 
+    private final RoleGrantPolicy roleGrantPolicy = new RoleGrantPolicy(memberships, tenantService);
+
     private final MemberLifecycleService service = new MemberLifecycleService(memberships, tenants,
             users, orgUnits, tenantService, adminService, profileService, new PermissionService(),
-            mock(AuditService.class));
+            mock(AuditService.class), roleGrantPolicy);
 
     private final AppUserEntity studentUser = new AppUserEntity(STUDENT_ID, "student-1", "hash",
             "STUDENT", "学生一");
@@ -212,6 +214,7 @@ class MemberLifecycleServiceTest {
 
     private static void setContext(UUID userId, Set<String> permissions) {
         TenantContext.set(new TenantContext(userId, "user", "STUDENT", TENANT_ID, "school-a",
-                "EDUCATION", UUID.randomUUID(), List.of("TENANT_ADMIN"), permissions, Set.of()));
+                "EDUCATION", UUID.randomUUID(), List.of("TENANT_ADMIN"), permissions,
+                Set.of("MEMBER_IMPORT", "COURSE_MANAGEMENT")));
     }
 }

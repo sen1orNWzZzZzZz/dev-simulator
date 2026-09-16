@@ -47,11 +47,13 @@ public class TenantAdminService {
     private final PermissionService permissions;
     private final AuditService audit;
     private final PasswordEncoder passwordEncoder;
+    private final RoleGrantPolicy roleGrantPolicy;
 
     public TenantAdminService(TenantRepository tenants, MembershipRepository memberships,
                               TenantCapabilityRepository capabilities, AppUserRepository users,
                               TenantService tenantService, PermissionService permissions,
-                              AuditService audit, PasswordEncoder passwordEncoder) {
+                              AuditService audit, PasswordEncoder passwordEncoder,
+                              RoleGrantPolicy roleGrantPolicy) {
         this.tenants = tenants;
         this.memberships = memberships;
         this.capabilities = capabilities;
@@ -60,6 +62,7 @@ public class TenantAdminService {
         this.permissions = permissions;
         this.audit = audit;
         this.passwordEncoder = passwordEncoder;
+        this.roleGrantPolicy = roleGrantPolicy;
     }
 
     /** 平台管理员创建企业/学校租户（§19-3：不允许用户自助申请）。 */
@@ -124,6 +127,8 @@ public class TenantAdminService {
             if (!GRANTABLE_ROLES.contains(roleCode)) {
                 throw ApiException.badRequest("ROLE_NOT_GRANTABLE", "Cannot grant role: " + roleCode);
             }
+            // Epic 0 RoleGrantPolicy：不得授予高于自身的角色；TENANT_OWNER 仅 owner/平台管理员
+            roleGrantPolicy.assertGrantable(roleCode);
             tenantService.grantIfMissing(membership.getId(), roleCode, currentUserId());
         }
         audit.record(created ? "MEMBER_CREATE_AND_ADD" : "MEMBER_ADD", "membership",
@@ -146,6 +151,8 @@ public class TenantAdminService {
                 .filter(m -> m.getTenantId().equals(tenantId))
                 .orElseThrow(() -> ApiException.notFound("MEMBERSHIP_NOT_FOUND",
                         "Membership not found: " + membershipId));
+        // Epic 0 RoleGrantPolicy：不得停用最后一个 active owner
+        roleGrantPolicy.assertNotLastActiveOwner(tenantId, membership, status);
         String before = membership.getStatus();
         membership.setStatus(status);
         memberships.save(membership);

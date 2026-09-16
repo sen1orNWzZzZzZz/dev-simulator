@@ -45,6 +45,8 @@ public class OrgUnitService {
     public OrgUnitView create(String type, String code, String name, UUID parentId, Integer sortOrder,
                               HttpServletRequest request) {
         permissions.require(PermissionService.ORG_MANAGE);
+        // Epic 0：能力开关在应用服务强制（未授予 ORGANIZATION_MANAGEMENT 的租户不可变更组织树）
+        permissions.requireAnyCapability("ORGANIZATION_MANAGEMENT");
         UUID tenantId = TenantContext.requireTenantId();
         if (type == null || type.isBlank() || code == null || code.isBlank()
                 || name == null || name.isBlank()) {
@@ -74,6 +76,8 @@ public class OrgUnitService {
     public OrgUnitView update(UUID unitId, String name, Integer sortOrder, String status,
                               HttpServletRequest request) {
         permissions.require(PermissionService.ORG_MANAGE);
+        // Epic 0：能力开关在应用服务强制（未授予 ORGANIZATION_MANAGEMENT 的租户不可变更组织树）
+        permissions.requireAnyCapability("ORGANIZATION_MANAGEMENT");
         OrganizationUnitEntity unit = loadOwn(unitId);
         String before = unit.getName() + "|" + unit.getSortOrder() + "|" + unit.getStatus();
         if (name != null && !name.isBlank()) {
@@ -102,6 +106,8 @@ public class OrgUnitService {
     @Transactional
     public OrgUnitView move(UUID unitId, UUID newParentId, HttpServletRequest request) {
         permissions.require(PermissionService.ORG_MANAGE);
+        // Epic 0：能力开关在应用服务强制（未授予 ORGANIZATION_MANAGEMENT 的租户不可变更组织树）
+        permissions.requireAnyCapability("ORGANIZATION_MANAGEMENT");
         OrganizationUnitEntity unit = loadOwn(unitId);
         UUID tenantId = unit.getTenantId();
         String newPath;

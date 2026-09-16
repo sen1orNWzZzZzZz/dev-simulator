@@ -51,4 +51,25 @@ public class PermissionService {
         TenantContext ctx = TenantContext.current();
         return ctx != null && (ctx.hasPermission(permission) || ctx.isPlatformAdmin());
     }
+
+    /**
+     * Epic 0 权限底座：租户能力（tenant_capability）在应用服务层强制——不能只用于前端
+     * 展示/隐藏入口。任一能力命中即放行；平台管理员跨租户管理豁免。
+     */
+    public void requireAnyCapability(String... capabilities) {
+        TenantContext ctx = TenantContext.require();
+        if (ctx.isPlatformAdmin()) {
+            return;
+        }
+        for (String capability : capabilities) {
+            if (ctx.capabilities().contains(capability)) {
+                return;
+            }
+        }
+        throw new ApiException("CAPABILITY_NOT_GRANTED", HttpStatus.FORBIDDEN,
+                "Workspace " + ctx.tenantCode() + " lacks capability "
+                        + String.join("/", capabilities),
+                Map.of("capabilities", String.join(",", capabilities),
+                        "tenantId", ctx.tenantId().toString()));
+    }
 }

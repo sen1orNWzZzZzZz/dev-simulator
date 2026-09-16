@@ -42,12 +42,13 @@ public class MemberLifecycleService {
     private final ProfileService profileService;
     private final PermissionService permissions;
     private final AuditService audit;
+    private final RoleGrantPolicy roleGrantPolicy;
 
     public MemberLifecycleService(MembershipRepository memberships, TenantRepository tenants,
                                   AppUserRepository users, OrganizationUnitRepository orgUnits,
                                   TenantService tenantService, TenantAdminService adminService,
                                   ProfileService profileService, PermissionService permissions,
-                                  AuditService audit) {
+                                  AuditService audit, RoleGrantPolicy roleGrantPolicy) {
         this.memberships = memberships;
         this.tenants = tenants;
         this.users = users;
@@ -57,6 +58,7 @@ public class MemberLifecycleService {
         this.profileService = profileService;
         this.permissions = permissions;
         this.audit = audit;
+        this.roleGrantPolicy = roleGrantPolicy;
     }
 
     // ---------- 邀请 ----------
@@ -89,6 +91,8 @@ public class MemberLifecycleService {
         membership.markInvited(newToken(), TenantContext.require().userId());
         memberships.save(membership);
         for (String roleCode : roleCodes == null ? List.<String>of() : roleCodes) {
+            // Epic 0 RoleGrantPolicy：邀请授角同样受等级约束
+            roleGrantPolicy.assertGrantable(roleCode);
             tenantService.grantIfMissing(membership.getId(), roleCode, TenantContext.require().userId());
         }
         audit.record("MEMBER_INVITE", "membership", membership.getId().toString(),
@@ -132,6 +136,8 @@ public class MemberLifecycleService {
      */
     public ImportResult importCsv(UUID tenantId, String csv, HttpServletRequest request) {
         permissions.require(PermissionService.MEMBER_IMPORT);
+        // Epic 0：能力开关在应用服务强制——未授予 MEMBER_IMPORT 能力的租户不能批量导入
+        permissions.requireAnyCapability("MEMBER_IMPORT");
         requireManageable(tenantId);
         if (csv == null || csv.isBlank()) {
             throw ApiException.badRequest("IMPORT_EMPTY", "CSV content is empty");
@@ -235,6 +241,7 @@ public class MemberLifecycleService {
                 .filter(m -> m.getTenantId().equals(tenantId))
                 .orElseThrow(() -> ApiException.notFound("MEMBERSHIP_NOT_FOUND",
                         "Membership not found: " + membershipId));
+        roleGrantPolicy.assertNotLastActiveOwner(tenantId, membership, "SUSPENDED");
         profileService.markLeft(membershipId);
         membership.setStatus("SUSPENDED");
         memberships.save(membership);

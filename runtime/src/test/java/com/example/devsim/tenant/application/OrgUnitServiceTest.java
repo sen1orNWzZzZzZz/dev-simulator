@@ -40,7 +40,7 @@ class OrgUnitServiceTest {
     void setUp() {
         TenantContext.set(new TenantContext(UUID.randomUUID(), "admin-1", "STUDENT",
                 TENANT_A, "school-a", "EDUCATION", UUID.randomUUID(),
-                List.of("TENANT_ADMIN"), Set.of(PermissionService.ORG_MANAGE), Set.of()));
+                List.of("TENANT_ADMIN"), Set.of(PermissionService.ORG_MANAGE), Set.of("ORGANIZATION_MANAGEMENT")));
         when(orgUnits.save(any())).thenAnswer(inv -> {
             OrganizationUnitEntity u = inv.getArgument(0);
             store.put(u.getId(), u);
