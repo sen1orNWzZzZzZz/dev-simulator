@@ -26,6 +26,7 @@ import com.example.devsim.tenant.infrastructure.MembershipRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigDecimal;
@@ -40,6 +41,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -74,7 +79,8 @@ class TeachingServiceTest {
     private final AuditService audit = mock(AuditService.class);
 
     private final TeachingService service = new TeachingService(programs, offerings, offeringMembers,
-            assignments, submissions, grades, users, memberships, runtime, instances, releases,
+            assignments, submissions, new SubmissionCreator(submissions), grades,
+            users, memberships, runtime, instances, releases,
             new PermissionService(), audit, tenantService);
 
     private final Map<UUID, OfferingMemberEntity> memberStore = new HashMap<>();
@@ -123,6 +129,12 @@ class TeachingServiceTest {
             submissionStore.put(s.getId(), s);
             return s;
         });
+        // SubmissionCreator.createFresh 走 saveAndFlush（并发安全的独立事务插入）
+        when(submissions.saveAndFlush(any())).thenAnswer(inv -> {
+            SubmissionEntity s = inv.getArgument(0);
+            submissionStore.put(s.getId(), s);
+            return s;
+        });
         when(submissions.findById(any())).thenAnswer(inv ->
                 Optional.ofNullable(submissionStore.get(inv.getArgument(0))));
         when(submissions.findByAssignmentIdAndUserId(any(), any())).thenAnswer(inv ->
@@ -165,8 +177,9 @@ class TeachingServiceTest {
         instanceStore.put(instanceId, instance);
         when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
         // BE-001：教学上下文在 startForAttempt 创建时原子绑定（mock 模拟真实行为）
-        when(runtime.startForAttempt(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
-            instance.attachTeachingContext(inv.getArgument(4), inv.getArgument(2), inv.getArgument(3));
+        when(runtime.startForAttempt(any(), any(), any(), any(), anyInt(), any(), any()))
+                .thenAnswer(inv -> {
+            instance.attachTeachingContext(inv.getArgument(5), inv.getArgument(2), inv.getArgument(3));
             return new TaskRuntimeService.TaskInstanceView(
                     instanceId, "student-1", RELEASE_ID, "redis", "Redis", "1.0.0",
                     "RUNNING", "RUNNING", null, null, null, List.of());
@@ -201,6 +214,96 @@ class TeachingServiceTest {
         assertThatThrownBy(() -> service.startAssignment(assignment.getId(), null, null))
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("ASSIGNMENT_NOT_PUBLISHED"));
+    }
+
+    @Test
+    void startAssignmentPassesAttemptLimitToRuntime() {
+        assignment.publish();
+        addLearner();
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        stubAttemptInstance(UUID.randomUUID());
+
+        service.startAssignment(assignment.getId(), null, null);
+
+        // 评审整改：作业的 attempt_limit 必须透传到运行时做 Attempt 计数限制（默认 1）
+        verify(runtime).startForAttempt(any(), any(), any(), any(),
+                eq(assignment.getAttemptLimit()), any(), any());
+    }
+
+    @Test
+    void concurrentFirstStartRecoversExistingSubmission() {
+        assignment.publish();
+        addLearner();
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        // 并发场景：首次查找未命中 → createFresh 撞唯一键（并发事务已提交）→ 回读到胜出行
+        // 注意用 doReturn/doThrow 覆盖 setUp 的 thenAnswer 桩（when() 形式会先执行旧 Answer）
+        SubmissionEntity winner = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                assignment.getId(), STUDENT_ID);
+        doReturn(Optional.empty(), Optional.of(winner))
+                .when(submissions).findByAssignmentIdAndUserId(assignment.getId(), STUDENT_ID);
+        doThrow(new DataIntegrityViolationException("duplicate key: uk(assignment_id, user_id)"))
+                .when(submissions).saveAndFlush(any());
+        stubAttemptInstance(UUID.randomUUID());
+
+        var view = service.startAssignment(assignment.getId(), null, null);
+
+        // 可靠复用并发胜出的 Submission，而非 500
+        assertThat(view.id()).isEqualTo(winner.getId());
+    }
+
+    @Test
+    void rebindAfterPreviousInstanceRecycledIsAudited() {
+        assignment.publish();
+        addLearner();
+        setContext(STUDENT_ID, "student-1", Set.of("TASK_LAUNCH"));
+        // 既有提交绑定的实例已被回收（EXPIRED 非活跃）→ 新 Attempt 显式换绑
+        SubmissionEntity submission = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                assignment.getId(), STUDENT_ID);
+        UUID oldInstanceId = UUID.randomUUID();
+        TaskInstanceEntity old = new TaskInstanceEntity(oldInstanceId, TENANT, "student-1",
+                RELEASE_ID, "EXPIRED", null);
+        submission.attachInstance(oldInstanceId);
+        submissionStore.put(submission.getId(), submission);
+        when(instances.findById(oldInstanceId)).thenReturn(Optional.of(old));
+        UUID newInstanceId = stubAttemptInstance(UUID.randomUUID());
+
+        var view = service.startAssignment(assignment.getId(), null, null);
+
+        assertThat(view.taskInstanceId()).isEqualTo(newInstanceId);
+        assertThat(submission.getTaskInstanceId()).isEqualTo(newInstanceId);
+        verify(audit).record(eq("SUBMISSION_ATTEMPT_REBIND"), eq("submission"),
+                eq(submission.getId().toString()), any(), any(), any(), any());
+    }
+
+    @Test
+    void attachInstanceRefusesSilentOverwrite() {
+        SubmissionEntity s = new SubmissionEntity(UUID.randomUUID(), TENANT,
+                assignment.getId(), STUDENT_ID);
+        UUID first = UUID.randomUUID();
+        s.attachInstance(first);
+        s.attachInstance(first); // 幂等重绑同一实例：放行
+        assertThatThrownBy(() -> s.attachInstance(UUID.randomUUID()))
+                .isInstanceOf(IllegalStateException.class);
+        // 显式换绑走 rebindInstance（服务层负责前置校验与审计）
+        UUID second = UUID.randomUUID();
+        s.rebindInstance(second);
+        assertThat(s.getTaskInstanceId()).isEqualTo(second);
+    }
+
+    /** mock startForAttempt 返回并登记一个已绑定教学上下文的 RUNNING 实例。 */
+    private UUID stubAttemptInstance(UUID instanceId) {
+        TaskInstanceEntity instance = new TaskInstanceEntity(instanceId, TENANT, "student-1",
+                RELEASE_ID, "RUNNING", null);
+        instanceStore.put(instanceId, instance);
+        when(instances.findById(instanceId)).thenReturn(Optional.of(instance));
+        when(runtime.startForAttempt(any(), any(), any(), any(), anyInt(), any(), any()))
+                .thenAnswer(inv -> {
+            instance.attachTeachingContext(inv.getArgument(5), inv.getArgument(2), inv.getArgument(3));
+            return new TaskRuntimeService.TaskInstanceView(
+                    instanceId, "student-1", RELEASE_ID, "redis", "Redis", "1.0.0",
+                    "RUNNING", "RUNNING", null, null, null, List.of());
+        });
+        return instanceId;
     }
 
     // ---------- 提交与成绩 ----------

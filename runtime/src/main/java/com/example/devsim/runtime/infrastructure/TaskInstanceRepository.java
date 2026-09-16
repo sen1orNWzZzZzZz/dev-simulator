@@ -30,6 +30,9 @@ public interface TaskInstanceRepository extends JpaRepository<TaskInstanceEntity
     /** 每用户活跃实例计数（P1：并发上限；ADR-003 起按租户计）。 */
     long countByTenantIdAndUserIdAndStatusIn(UUID tenantId, String userId, List<String> statuses);
 
+    /** BE-001 评审整改：Attempt 次数 = 本提交累计创建过的实例数（含已回收，幂等重放/恢复不新建故不计）。 */
+    long countByTenantIdAndSubmissionId(UUID tenantId, UUID submissionId);
+
     /** PROVISIONING 兜底：创建时间早于阈值的卡死实例。 */
     List<TaskInstanceEntity> findByStatusAndCreatedAtBefore(String status, Instant threshold);
 

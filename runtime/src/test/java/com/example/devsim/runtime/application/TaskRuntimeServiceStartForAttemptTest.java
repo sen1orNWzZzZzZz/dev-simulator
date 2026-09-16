@@ -127,6 +127,11 @@ class TaskRuntimeServiceStartForAttemptTest {
                                 && i.getUserId().equals(inv.getArgument(1))
                                 && ((List<String>) inv.getArgument(2)).contains(i.getStatus()))
                         .count());
+        when(instances.countByTenantIdAndSubmissionId(any(), any())).thenAnswer(inv ->
+                store.values().stream()
+                        .filter(i -> i.getTenantId().equals(inv.getArgument(0))
+                                && inv.getArgument(1).equals(i.getSubmissionId()))
+                        .count());
         when(releases.findById(releaseId)).thenReturn(Optional.of(release));
         when(steps.findByTaskInstanceId(any())).thenReturn(List.of());
         when(coordinator.statusOf(any())).thenReturn(Optional.empty());
@@ -144,10 +149,10 @@ class TaskRuntimeServiceStartForAttemptTest {
     @Test
     void twoAssignmentsOnSameReleaseGetTwoIndependentInstances() {
         var viewA = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", "asg:A");
+                3, "COURSE_ASSIGNMENT", "asg:A");
         // A 的实例已 CREATED（非活跃状态集合外）→ B 恢复查找不命中，新建
         var viewB = service.startForAttempt(USER, releaseId, ASSIGNMENT_B, SUBMISSION_B,
-                "COURSE_ASSIGNMENT", "asg:B");
+                3, "COURSE_ASSIGNMENT", "asg:B");
 
         assertThat(viewB.instanceId()).isNotEqualTo(viewA.instanceId());
         TaskInstanceEntity a = store.get(viewA.instanceId());
@@ -169,7 +174,7 @@ class TaskRuntimeServiceStartForAttemptTest {
         store.put(practice.getId(), practice);
 
         var view = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", "asg:A");
+                3, "COURSE_ASSIGNMENT", "asg:A");
 
         assertThat(view.instanceId()).isNotEqualTo(practice.getId());
         // 练习实例未被挂上任何教学上下文（自由练习永远不能绑定正式 Submission）
@@ -185,16 +190,16 @@ class TaskRuntimeServiceStartForAttemptTest {
     @Test
     void idempotencyKeyReusedAcrossAttemptsConflict() {
         service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", "same-key");
+                3, "COURSE_ASSIGNMENT", "same-key");
         // 同键 + 同 Attempt：幂等重放
         var replay = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", "same-key");
+                3, "COURSE_ASSIGNMENT", "same-key");
         assertThat(store.values().stream()
                 .filter(i -> "same-key".equals(i.getIdempotencyKey())).count()).isEqualTo(1);
         assertThat(replay.instanceId()).isNotNull();
         // 同键但指向另一 Attempt → 409（不得静默错挂）
         assertThatThrownBy(() -> service.startForAttempt(USER, releaseId, ASSIGNMENT_B, SUBMISSION_B,
-                "COURSE_ASSIGNMENT", "same-key"))
+                3, "COURSE_ASSIGNMENT", "same-key"))
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("IDEMPOTENCY_KEY_REUSED"));
     }
@@ -202,11 +207,11 @@ class TaskRuntimeServiceStartForAttemptTest {
     @Test
     void resumeWithinSameAttemptReturnsActiveInstance() {
         var first = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", null);
+                3, "COURSE_ASSIGNMENT", null);
         store.get(first.instanceId()).transitionTo("RUNNING"); // 沙箱就绪
         // 断线重连（无幂等键）：同 Attempt 恢复同一实例，不新建
         var resumed = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", null);
+                3, "COURSE_ASSIGNMENT", null);
         assertThat(resumed.instanceId()).isEqualTo(first.instanceId());
         assertThat(store).hasSize(1);
     }
@@ -215,8 +220,39 @@ class TaskRuntimeServiceStartForAttemptTest {
     void draftReleaseRejected() {
         release.setStatus("DRAFT");
         assertThatThrownBy(() -> service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
-                "COURSE_ASSIGNMENT", null))
+                3, "COURSE_ASSIGNMENT", null))
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.code()).isEqualTo("ASSIGNMENT_RELEASE_NOT_PUBLISHED"));
+    }
+
+    @Test
+    void attemptLimitBlocksNewInstanceAfterLimit() {
+        var first = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
+                1, "COURSE_ASSIGNMENT", null);
+        // 实例被回收（EXPIRED 不在活跃集合）→ 恢复不命中，将新建第二个实例
+        store.get(first.instanceId()).transitionTo("EXPIRED");
+        assertThatThrownBy(() -> service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
+                1, "COURSE_ASSIGNMENT", null))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo("ATTEMPT_LIMIT_EXCEEDED");
+                    assertThat(e.details()).containsEntry("limit", 1);
+                });
+        assertThat(store).hasSize(1);
+    }
+
+    @Test
+    void attemptLimitNotConsumedByResumeOrReplay() {
+        var first = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
+                1, "COURSE_ASSIGNMENT", "k1");
+        store.get(first.instanceId()).transitionTo("RUNNING");
+        // 活跃实例恢复不消耗 Attempt：limit=1 时仍可恢复
+        var resumed = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
+                1, "COURSE_ASSIGNMENT", null);
+        assertThat(resumed.instanceId()).isEqualTo(first.instanceId());
+        // 幂等重放同样不消耗
+        var replay = service.startForAttempt(USER, releaseId, ASSIGNMENT_A, SUBMISSION_A,
+                1, "COURSE_ASSIGNMENT", "k1");
+        assertThat(replay.instanceId()).isEqualTo(first.instanceId());
+        assertThat(store).hasSize(1);
     }
 }

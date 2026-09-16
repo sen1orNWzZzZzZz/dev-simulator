@@ -69,7 +69,29 @@ public class SubmissionEntity {
     public Instant getSubmittedAt() { return submittedAt; }
     public long getVersion() { return version; }
 
+    /**
+     * 首次绑定实例。评审整改（BE-001）：已绑定不同实例时拒绝静默覆盖——
+     * 历史 Attempt 的证据链经 instance.submission_id 保留，覆盖会让提交指向不明；
+     * 旧实例回收后的新 Attempt 换绑必须走显式的 {@link #rebindInstance}。
+     */
     public void attachInstance(UUID taskInstanceId) {
+        if (this.taskInstanceId != null && !this.taskInstanceId.equals(taskInstanceId)) {
+            throw new IllegalStateException("submission " + id + " already bound to instance "
+                    + this.taskInstanceId + "; use rebindInstance for an explicit new attempt");
+        }
+        this.taskInstanceId = taskInstanceId;
+        this.updatedAt = Instant.now();
+    }
+
+    /**
+     * 显式换绑到新 Attempt 实例。调用方（TeachingService.startAssignment）须先校验
+     * 旧实例已非活跃且新实例创建已通过 attemptLimit 计数校验，并记录审计。
+     */
+    public void rebindInstance(UUID taskInstanceId) {
+        if (this.taskInstanceId == null) {
+            throw new IllegalStateException("submission " + id
+                    + " has no instance bound; use attachInstance");
+        }
         this.taskInstanceId = taskInstanceId;
         this.updatedAt = Instant.now();
     }

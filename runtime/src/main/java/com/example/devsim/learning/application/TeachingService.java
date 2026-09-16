@@ -25,6 +25,7 @@ import com.example.devsim.tenant.application.TenantService;
 import com.example.devsim.tenant.infrastructure.MembershipRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +59,7 @@ public class TeachingService {
     private final OfferingMemberRepository offeringMembers;
     private final AssignmentRepository assignments;
     private final SubmissionRepository submissions;
+    private final SubmissionCreator submissionCreator;
     private final GradeRepository grades;
     private final AppUserRepository users;
     private final MembershipRepository memberships;
@@ -70,7 +72,8 @@ public class TeachingService {
 
     public TeachingService(LearningProgramRepository programs, OfferingRepository offerings,
                            OfferingMemberRepository offeringMembers, AssignmentRepository assignments,
-                           SubmissionRepository submissions, GradeRepository grades,
+                           SubmissionRepository submissions, SubmissionCreator submissionCreator,
+                           GradeRepository grades,
                            AppUserRepository users, MembershipRepository memberships,
                            TaskRuntimeService runtime, TaskInstanceRepository instances,
                            com.example.devsim.task.infrastructure.TaskReleaseRepository releases,
@@ -81,6 +84,7 @@ public class TeachingService {
         this.offeringMembers = offeringMembers;
         this.assignments = assignments;
         this.submissions = submissions;
+        this.submissionCreator = submissionCreator;
         this.grades = grades;
         this.users = users;
         this.memberships = memberships;
@@ -310,16 +314,16 @@ public class TeachingService {
             throw ApiException.conflict("ASSIGNMENT_CLOSED", "Assignment is past its deadline", Map.of());
         }
         // 首期每学员每作业一条提交（uk(assignment_id, user_id) 兜底幂等）；
-        // submissionId 即首期 Attempt 标识（多次 Attempt 模型见后续 Epic 的 submission_attempt 表）
+        // 并发首启：唯一键冲突时回读并发胜出行可靠复用，而非 500（评审整改）
         SubmissionEntity submission = submissions
                 .findByAssignmentIdAndUserId(assignmentId, ctx.userId())
-                .orElseGet(() -> submissions.save(new SubmissionEntity(UUID.randomUUID(),
-                        ctx.tenantId(), assignmentId, ctx.userId())));
+                .orElseGet(() -> createSubmissionConcurrentSafe(ctx.tenantId(), assignmentId, ctx.userId()));
         // BE-001：幂等边界包含 tenantId（上下文）+ assignmentId + userId + attempt + Idempotency-Key
         String key = "asg:" + assignmentId + ":" + ctx.userId() + ":" + submission.getId()
                 + (idempotencyKey != null ? ":" + idempotencyKey : "");
+        // 评审整改：attemptLimit 传入运行时——仅在真正新建实例时计数并限制（恢复/重放不消耗）
         var view = runtime.startForAttempt(ctx.username(), assignment.getReleaseId(), assignmentId,
-                submission.getId(), usagePurposeOf(ctx.tenantType()), key);
+                submission.getId(), assignment.getAttemptLimit(), usagePurposeOf(ctx.tenantType()), key);
         TaskInstanceEntity instance = instances.findById(view.instanceId())
                 .orElseThrow(() -> ApiException.notFound("TASK_STATE_NOT_FOUND", "Instance missing"));
         // §14 防御校验：三行同租户
@@ -330,11 +334,39 @@ public class TeachingService {
         if (!assignmentId.equals(instance.getAssignmentId()) || !submission.getId().equals(instance.getSubmissionId())) {
             throw new IllegalStateException("instance not dedicated to attempt: " + instance.getId());
         }
-        submission.attachInstance(instance.getId());
+        UUID boundInstanceId = submission.getTaskInstanceId();
+        if (boundInstanceId != null && !boundInstanceId.equals(instance.getId())) {
+            // 评审整改：旧实例已回收才会走到新建（活跃实例会被 startForAttempt 恢复返回），
+            // 本次启动已消耗一次 Attempt（attemptLimit 在 startForAttempt 内执行）——显式换绑 + 审计
+            TaskInstanceEntity previous = instances.findById(boundInstanceId).orElse(null);
+            if (previous != null && TaskRuntimeService.isActiveStatus(previous.getStatus())) {
+                throw new IllegalStateException(
+                        "previous attempt instance still active: " + boundInstanceId);
+            }
+            submission.rebindInstance(instance.getId());
+            audit.record("SUBMISSION_ATTEMPT_REBIND", "submission", submission.getId().toString(),
+                    "instance=" + boundInstanceId, "instance=" + instance.getId(), null, request);
+        } else {
+            submission.attachInstance(instance.getId());
+        }
         submissions.save(submission);
         audit.record("SUBMISSION_START", "submission", submission.getId().toString(),
                 null, "assignment=" + assignmentId + " instance=" + instance.getId(), null, request);
         return toView(submission, null);
+    }
+
+    /**
+     * 并发首次启动安全创建（评审整改）：唯一键 uk(assignment_id, user_id) 冲突说明
+     * 并发事务已先行提交同一 Submission——在独立事务（REQUIRES_NEW）中插入，冲突仅回滚
+     * 内层事务，此处回读胜出行复用（READ_COMMITTED 下立即可见），把竞态从 500 变为可靠恢复。
+     */
+    private SubmissionEntity createSubmissionConcurrentSafe(UUID tenantId, UUID assignmentId, UUID userId) {
+        try {
+            return submissionCreator.createFresh(tenantId, assignmentId, userId);
+        } catch (DataIntegrityViolationException concurrent) {
+            return submissions.findByAssignmentIdAndUserId(assignmentId, userId)
+                    .orElseThrow(() -> concurrent);
+        }
     }
 
     /**

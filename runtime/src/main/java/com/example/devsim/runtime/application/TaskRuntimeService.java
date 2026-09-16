@@ -60,6 +60,11 @@ public class TaskRuntimeService {
     private static final List<String> ACTIVE_STATUSES =
             List.of("CREATED", "PROVISIONING", "RUNNING", "BLOCKED");
 
+    /** 活跃状态判定（TeachingService 换绑防御等场景复用同一语义，避免双份状态清单）。 */
+    public static boolean isActiveStatus(String status) {
+        return ACTIVE_STATUSES.contains(status);
+    }
+
     public TaskRuntimeService(TaskInstanceRepository instances, StepInstanceRepository steps,
                               CheckExecutionRepository executions, TaskReleaseRepository releases,
                               TaskCatalogService catalog, SandboxCoordinator sandboxCoordinator,
@@ -99,13 +104,17 @@ public class TaskRuntimeService {
      * - 恢复边界按 (tenantId, userId, assignmentId) 而非 release——自由练习实例
      *   （assignment_id 为 null）与其他作业的实例永远不会被复用/重挂；
      * - 幂等键命中但绑定不同 assignment/submission 时报 409（键越界，而非静默错挂）；
-     * - 实例在创建时即原子绑定教学上下文，不存在"先建实例、事后补挂"的中间态。
+     * - 实例在创建时即原子绑定教学上下文，不存在"先建实例、事后补挂"的中间态；
+     * - attemptLimit 在"新建实例"这一刻执行（评审整改）：每创建一个实例计为一次 Attempt，
+     *   幂等重放与活跃实例恢复不消耗次数。
      *
+     * @param attemptLimit 作业配置的尝试上限（>=1，由 assignment.attempt_limit 提供）
      * @param idempotencyKey 幂等边界由调用方组成为 tenantId+assignmentId+userId+attempt+客户端键
      */
     @Transactional
     public TaskInstanceView startForAttempt(String userId, UUID releaseId, UUID assignmentId,
-                                            UUID submissionId, String usagePurpose, String idempotencyKey) {
+                                            UUID submissionId, int attemptLimit,
+                                            String usagePurpose, String idempotencyKey) {
         java.util.UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         if (idempotencyKey != null) {
             var replay = instances.findByTenantIdAndUserIdAndIdempotencyKey(tenantId, userId, idempotencyKey);
@@ -140,6 +149,14 @@ public class TaskRuntimeService {
             activity.record(tenantId, found.getId(), userId, null, "sandbox.reconnected",
                     ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM, Map.of());
             return getView(found.getId(), userId);
+        }
+        // 评审整改（BE-001 补充）：Attempt 次数限制——只有走到这里才会真正新建实例，
+        // 计数 = 本提交历史创建过的实例数（含已回收），超限拒绝
+        long usedAttempts = instances.countByTenantIdAndSubmissionId(tenantId, submissionId);
+        if (usedAttempts >= attemptLimit) {
+            throw ApiException.conflict("ATTEMPT_LIMIT_EXCEEDED",
+                    "Attempt limit reached for this assignment",
+                    Map.of("limit", attemptLimit, "used", usedAttempts));
         }
         long activeCount = instances.countByTenantIdAndUserIdAndStatusIn(tenantId, userId, ACTIVE_STATUSES);
         if (activeCount >= maxActiveInstancesPerUser) {
