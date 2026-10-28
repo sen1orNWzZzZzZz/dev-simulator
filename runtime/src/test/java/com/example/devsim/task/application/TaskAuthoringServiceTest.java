@@ -24,6 +24,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -111,10 +112,11 @@ class TaskAuthoringServiceTest {
         TaskArtifactRepository artifacts = mock(TaskArtifactRepository.class);
         when(artifacts.findByPackageDigest(any())).thenAnswer(inv ->
                 Optional.ofNullable(artifactStoreRows.get(inv.getArgument(0))));
-        when(artifacts.saveAndFlush(any())).thenAnswer(inv -> {
-            TaskArtifactEntity a = inv.getArgument(0);
+        when(artifacts.registerIfAbsent(any(), any(), any(), any(), anyLong())).thenAnswer(inv -> {
+            TaskArtifactEntity a = new TaskArtifactEntity(inv.getArgument(0), inv.getArgument(1),
+                    inv.getArgument(2), inv.getArgument(3), inv.getArgument(4));
             artifactStoreRows.put(a.getPackageDigest(), a);
-            return a;
+            return 1;
         });
         when(artifacts.findById(any())).thenAnswer(inv ->
                 artifactStoreRows.values().stream()

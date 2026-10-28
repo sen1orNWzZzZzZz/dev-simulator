@@ -71,6 +71,20 @@ devsim:
       solution-enabled: ${DEVSIM_QA_POLICY_SOLUTION_ENABLED:false}
   # 允许导入任务包的主机目录根（逗号分隔；空=不限制，仅开发用）
   task-package-roots: ${DEVSIM_TASK_PACKAGE_ROOTS:}
+  # 课程目录导入白名单；ZIP 上传不使用服务器源目录。
+  course-package-roots: ${DEVSIM_COURSE_PACKAGE_ROOTS:}
+  course-build-root: ${DEVSIM_COURSE_BUILD_ROOT:${java.io.tmpdir}}
+  course-build-concurrency: ${DEVSIM_COURSE_BUILD_CONCURRENCY:2}
+  verification:
+    enabled: ${DEVSIM_VERIFICATION_ENABLED:true}
+    workers: ${DEVSIM_VERIFICATION_WORKERS:2}
+    max-job-seconds: ${DEVSIM_VERIFICATION_MAX_JOB_SECONDS:600}
+    poll-ms: ${DEVSIM_VERIFICATION_POLL_MS:1000}
+    reap-ms: ${DEVSIM_VERIFICATION_REAP_MS:30000}
+  learning:
+    reminders:
+      interval-ms: ${DEVSIM_REMINDER_INTERVAL_MS:60000}
+      initial-delay-ms: ${DEVSIM_REMINDER_INITIAL_DELAY_MS:10000}
 
 logging:
   level:

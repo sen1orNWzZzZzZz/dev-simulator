@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "devsim.course/v1",
+  "id": "redis-verified-basics",
+  "version": "1.0.0",
+  "title": "Redis 配置与运行行为验证",
+  "description": "带目标映射与作者反向测试门禁的最小工程化课程。",
+  "audience": "Linux/Redis 初学者",
+  "prerequisites": [
+    "基础终端操作"
+  ],
+  "outcomes": [
+    "配置文件声明持久化",
+    "验证 Redis 实际运行行为"
+  ],
+  "labImage": "simulator/java-service-ops:1",
+  "estimatedMinutes": 30,
+  "goalMappings": [
+    {
+      "outcomeIndex": 0,
+      "lessonId": "redis-runtime-verification",
+      "goalId": "file-state"
+    },
+    {
+      "outcomeIndex": 1,
+      "lessonId": "redis-runtime-verification",
+      "goalId": "live-behavior"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "redis-runtime-verification",
+      "title": "配置与行为验收",
+      "kind": "practice",
+      "taskDir": "tasks/redis-runtime-verification",
+      "estimatedMinutes": 30
+    }
+  ]
+}

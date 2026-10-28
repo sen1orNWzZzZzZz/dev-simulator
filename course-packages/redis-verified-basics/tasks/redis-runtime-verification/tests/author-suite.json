@@ -1,0 +1,50 @@
+{
+  "specVersion": "devsim.author-suite/v1",
+  "repetitions": 3,
+  "seed": 20261028,
+  "cases": [
+    {
+      "id": "initial",
+      "kind": "INITIAL",
+      "setup": null,
+      "expect": {
+        "status": "FAILED",
+        "failedChecks": [
+          "config-file-aof",
+          "runtime-aof"
+        ]
+      }
+    },
+    {
+      "id": "reference",
+      "kind": "REFERENCE",
+      "setup": "tests/fixtures/reference.sh",
+      "expect": {
+        "status": "PASSED",
+        "failedChecks": []
+      }
+    },
+    {
+      "id": "wrong-file",
+      "kind": "NEGATIVE",
+      "setup": "tests/fixtures/wrong-file.sh",
+      "expect": {
+        "status": "FAILED",
+        "failedChecks": [
+          "config-file-aof"
+        ]
+      }
+    },
+    {
+      "id": "not-reloaded",
+      "kind": "NEGATIVE",
+      "setup": "tests/fixtures/not-reloaded.sh",
+      "expect": {
+        "status": "FAILED",
+        "failedChecks": [
+          "runtime-aof"
+        ]
+      }
+    }
+  ]
+}

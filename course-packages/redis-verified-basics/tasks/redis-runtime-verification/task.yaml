@@ -1,0 +1,125 @@
+{
+  "apiVersion": "simulator.dev/v1alpha1",
+  "kind": "Task",
+  "metadata": {
+    "id": "redis-runtime-verification",
+    "version": "1.0.0",
+    "title": "验证 Redis 持久化配置",
+    "description": "区分文件配置与实际运行状态，用证据完成验收。",
+    "tags": [
+      "redis",
+      "configuration"
+    ],
+    "difficulty": "beginner",
+    "estimatedDuration": "30m"
+  },
+  "learning": {
+    "objectives": [
+      "配置文件声明 AOF",
+      "实际 Redis 进程启用 AOF 并响应 PING"
+    ]
+  },
+  "environment": {
+    "sandbox": {
+      "image": "simulator/java-service-ops:1",
+      "cpu": "1",
+      "memory": "512Mi",
+      "pids": 128,
+      "timeout": "45m"
+    },
+    "workspace": {
+      "template": "workspace/starter",
+      "path": "/workspace"
+    },
+    "network": {
+      "outbound": "none"
+    }
+  },
+  "steps": [
+    {
+      "id": "configure-file",
+      "title": "配置持久化文件",
+      "objective": "redis.conf 声明 appendonly yes",
+      "instructions": "检查并修正 /workspace/redis.conf。",
+      "completion": {
+        "check": {
+          "id": "config-file-aof",
+          "type": "file.content",
+          "params": {
+            "path": "/workspace/redis.conf"
+          },
+          "assertion": {
+            "contains": "appendonly yes"
+          }
+        }
+      }
+    },
+    {
+      "id": "verify-runtime",
+      "title": "验证运行配置",
+      "objective": "运行时 AOF=yes 且 Redis 健康",
+      "instructions": "创建 /workspace/data，启动或重新加载服务，然后复核运行状态。",
+      "dependsOn": [
+        "configure-file"
+      ],
+      "completion": {
+        "all": [
+          {
+            "check": {
+              "id": "runtime-aof",
+              "type": "redis.config",
+              "params": {
+                "address": "127.0.0.1:6379",
+                "key": "appendonly"
+              },
+              "assertion": {
+                "equals": "yes"
+              }
+            }
+          },
+          {
+            "check": {
+              "id": "redis-ping",
+              "type": "redis.command",
+              "params": {
+                "address": "127.0.0.1:6379",
+                "command": [
+                  "PING"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "completion": {
+    "requiredSteps": [
+      "configure-file",
+      "verify-runtime"
+    ],
+    "finalChecks": [
+      {
+        "id": "final-aof",
+        "type": "redis.config",
+        "params": {
+          "address": "127.0.0.1:6379",
+          "key": "appendonly"
+        },
+        "assertion": {
+          "equals": "yes"
+        }
+      },
+      {
+        "id": "final-ping",
+        "type": "redis.command",
+        "params": {
+          "address": "127.0.0.1:6379",
+          "command": [
+            "PING"
+          ]
+        }
+      }
+    ]
+  }
+}

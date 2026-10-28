@@ -92,6 +92,15 @@ class TaskPackageManifestBuilderTest {
     }
 
     @Test
+    void excessiveEmptyDirectoriesAreBounded() throws Exception {
+        Path pkg = Files.createDirectories(workDir.resolve("directories"));
+        for (int i = 0; i < 9; i++) Files.createDirectory(pkg.resolve("dir-" + i));
+        assertThatThrownBy(() -> new TaskPackageManifestBuilder(2, 1024, 4096).build(pkg))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo("TASK_PACKAGE_LIMIT_EXCEEDED"));
+    }
+
+    @Test
     void totalSizeLimitEnforced() throws Exception {
         Path pkg = samplePackage("pkg");
         var limited = new TaskPackageManifestBuilder(100, Long.MAX_VALUE, 10);

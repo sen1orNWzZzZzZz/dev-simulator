@@ -130,6 +130,28 @@ class TaskRuntimeServiceStartTest {
     }
 
     @Test
+    void authorPreviewCanStartDraftAndResetWithoutBecomingLearningEvidence() {
+        release.setStatus("DRAFT");
+        var preview = service.startAuthorPreview(USER, releaseId, "preview-key");
+        assertThat(preview.usagePurpose()).isEqualTo("AUTHOR_PREVIEW");
+        assertThat(preview.assignmentId()).isNull();
+        assertThat(store.get(preview.instanceId()).getUsagePurpose()).isEqualTo("AUTHOR_PREVIEW");
+        store.get(preview.instanceId()).transitionTo("TERMINATED");
+        var reset = service.reset(preview.instanceId(),USER);
+        assertThat(reset.usagePurpose()).isEqualTo("AUTHOR_PREVIEW");
+    }
+
+    @Test
+    void formalAssignmentCannotBypassAttemptLimitsThroughGenericReset() {
+        var formal = new TaskInstanceEntity(UUID.randomUUID(),TENANT,USER,releaseId,"RUNNING",null);
+        formal.attachTeachingContext("COURSE_ASSIGNMENT",UUID.randomUUID(),UUID.randomUUID());
+        store.put(formal.getId(),formal);
+        assertThatThrownBy(() -> service.reset(formal.getId(),USER)).isInstanceOf(ApiException.class)
+                .satisfies(error -> assertThat(((ApiException)error).code()).isEqualTo("ASSIGNMENT_RESET_REQUIRED"));
+        assertThat(formal.getStatus()).isEqualTo("RUNNING");
+    }
+
+    @Test
     void startRejectsNonPublishedRelease() {
         release.setStatus("DRAFT");
         when(instances.countByTenantIdAndUserIdAndStatusIn(eq(TENANT), eq(USER), any())).thenReturn(0L);

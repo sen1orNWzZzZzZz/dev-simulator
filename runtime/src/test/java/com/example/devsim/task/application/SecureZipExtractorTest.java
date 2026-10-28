@@ -118,4 +118,14 @@ class SecureZipExtractorTest {
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo("TASK_PACKAGE_LIMIT_EXCEEDED"));
     }
+
+    @Test
+    void directoryEntriesCannotBypassArchiveLimit() throws Exception {
+        Path zipFile = zipFileOf(z -> {
+            for (int i = 0; i < 5; i++) put(z, "dir-" + i + "/", "");
+        });
+        assertThatThrownBy(() -> new SecureZipExtractor(2, 1024, 4096).extract(zipFile, targetDir))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo("TASK_PACKAGE_LIMIT_EXCEEDED"));
+    }
 }

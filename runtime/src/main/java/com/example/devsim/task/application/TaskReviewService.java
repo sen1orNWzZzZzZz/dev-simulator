@@ -45,12 +45,13 @@ public class TaskReviewService {
     private final ReleaseArtifactStore artifactStore;
     private final com.example.devsim.tenant.application.TenantService tenantService;
     private final ObjectMapper objectMapper;
+    private final com.example.devsim.verification.application.AuthorVerificationService verification;
 
     public TaskReviewService(TaskReleaseRepository releases, TaskDefinitionRepository definitions,
                              TaskReviewRepository reviews, TaskPackageValidator validator,
                              TaskCatalogService catalog, ReleaseArtifactStore artifactStore,
                              com.example.devsim.tenant.application.TenantService tenantService,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper, com.example.devsim.verification.application.AuthorVerificationService verification) {
         this.releases = releases;
         this.definitions = definitions;
         this.reviews = reviews;
@@ -59,6 +60,7 @@ public class TaskReviewService {
         this.artifactStore = artifactStore;
         this.tenantService = tenantService;
         this.objectMapper = objectMapper;
+        this.verification = verification;
     }
 
     /** Author submits a DRAFT candidate: VALIDATING → (auto validation) → TESTED or REJECTED. */
@@ -66,6 +68,7 @@ public class TaskReviewService {
     public ReleaseView submit(UUID releaseId, String actor) {
         TaskReleaseEntity release = loadRelease(releaseId);
         requireMutableScope(release);
+        verification.requirePassed(release);
         TaskDefinitionEntity definition = loadDefinition(release);
         transition(release, Status.VALIDATING);
         definition.setStatus("VALIDATING");
@@ -94,6 +97,7 @@ public class TaskReviewService {
     public ReleaseView approve(UUID releaseId, String actor) {
         TaskReleaseEntity release = loadRelease(releaseId);
         requireMutableScope(release);
+        verification.requirePassed(release);
         TaskDefinitionEntity definition = loadDefinition(release);
         transition(release, Status.PUBLISHED);
         release.markPublished();

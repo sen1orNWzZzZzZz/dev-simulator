@@ -37,6 +37,7 @@ class TaskReviewServiceTest {
     private TaskReviewRepository reviews;
     private TaskPackageValidator validator;
     private TaskReviewService service;
+    private com.example.devsim.verification.application.AuthorVerificationService verification;
     private List<TaskReviewEntity> recorded;
 
     private UUID releaseId;
@@ -106,8 +107,9 @@ class TaskReviewServiceTest {
         TaskCatalogService catalog = new TaskCatalogService(releases, new TaskYamlLoader(), tenantService);
         ReleaseArtifactStore artifactStore = mock(ReleaseArtifactStore.class);
         when(artifactStore.snapshotPathOf(any())).thenReturn(null); // 历史 release 无 artifact，走兼容路径
+        verification = mock(com.example.devsim.verification.application.AuthorVerificationService.class);
         service = new TaskReviewService(releases, definitions, reviews, validator, catalog, artifactStore,
-                tenantService, new ObjectMapper());
+                tenantService, new ObjectMapper(), verification);
     }
 
     @Test
@@ -148,6 +150,18 @@ class TaskReviewServiceTest {
         assertThat(definition.getStatus()).isEqualTo("PUBLISHED");
         assertThat(definition.getLatestVersion()).isEqualTo("1.0.0");
         assertThat(recorded.stream().map(TaskReviewEntity::getAction)).containsExactly("APPROVE");
+    }
+
+    @Test
+    void missingAuthorProofBlocksSubmitAndApproveWithoutMutatingState() {
+        when(verification.requirePassed(release)).thenThrow(ApiException.conflict(
+                "AUTHOR_VERIFICATION_REQUIRED", "Passing author suite required", java.util.Map.of()));
+        assertThatThrownBy(() -> service.submit(releaseId, "author")).isInstanceOf(ApiException.class);
+        assertThat(release.getStatus()).isEqualTo("DRAFT");
+        release.setStatus("TESTED");
+        assertThatThrownBy(() -> service.approve(releaseId, "reviewer")).isInstanceOf(ApiException.class);
+        assertThat(release.getStatus()).isEqualTo("TESTED");
+        assertThat(recorded).isEmpty();
     }
 
     @Test

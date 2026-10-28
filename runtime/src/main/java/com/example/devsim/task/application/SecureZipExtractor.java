@@ -46,12 +46,16 @@ public class SecureZipExtractor {
     public int extract(Path zipFile, Path targetDir) {
         Path root = targetDir.toAbsolutePath().normalize();
         int files = 0;
+        int entryCount = 0;
         long totalBytes = 0;
         byte[] buffer = new byte[BUFFER];
         try (ZipFile zip = ZipFile.builder().setPath(zipFile).get()) {
             Enumeration<ZipArchiveEntry> entries = zip.getEntries();
             while (entries.hasMoreElements()) {
                 ZipArchiveEntry entry = entries.nextElement();
+                if (++entryCount > maxFiles * 2L) {
+                    throw limitExceeded("archive contains too many entries, including directories");
+                }
                 String name = entry.getName();
                 if (name == null || name.isBlank()) {
                     continue;

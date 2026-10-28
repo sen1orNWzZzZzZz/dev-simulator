@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://simulator.dev/schemas/author-suite-v1.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["specVersion", "repetitions", "seed", "cases"],
+  "properties": {
+    "specVersion": {"const": "devsim.author-suite/v1"},
+    "repetitions": {"type": "integer", "minimum": 3, "maximum": 5},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "cases": {"type": "array", "minItems": 4, "maxItems": 12, "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "setup", "expect"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 80},
+        "kind": {"enum": ["INITIAL", "REFERENCE", "NEGATIVE"]},
+        "setup": {"type": ["string", "null"], "pattern": "^tests/fixtures/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\\.sh$", "maxLength": 256},
+        "expect": {"type": "object", "additionalProperties": false, "required": ["status", "failedChecks"], "properties": {
+          "status": {"enum": ["PASSED", "FAILED"]},
+          "failedChecks": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
+        }}
+      }
+    }}
+  }
+}

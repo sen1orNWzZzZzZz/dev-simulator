@@ -9,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -49,23 +48,30 @@ public class ReleaseArtifactStore {
     public TaskArtifactEntity ensureStored(Path packageDir, TaskPackageManifestBuilder.PackageManifest manifest) {
         var existing = artifacts.findByPackageDigest(manifest.packageDigest());
         if (existing.isPresent()) {
+            PackageSnapshotFiles.verify(Path.of(existing.get().getStorageUri()), manifest);
             return existing.get();
         }
-        Path root = packageDir.toAbsolutePath().normalize();
         Path target = storeRoot.resolve(manifest.packageDigest().substring(0, 2))
                 .resolve(manifest.packageDigest());
+        Path staging = null;
         try {
-            Files.createDirectories(target);
-            for (var entry : manifest.entries()) {
-                Path source = root.resolve(entry.path()).normalize();
-                Path dest = target.resolve(entry.path()).normalize();
-                if (!dest.startsWith(target)) {
-                    throw ApiException.badRequest("TASK_PACKAGE_UNSAFE",
-                            "Manifest path escapes artifact dir: " + entry.path());
+            if (!Files.exists(target)) {
+                staging = PackageSnapshotFiles.temporary(target.getParent());
+                PackageSnapshotFiles.copy(packageDir, staging, manifest);
+                PackageSnapshotFiles.verify(staging, manifest);
+                try {
+                    Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.FileAlreadyExistsException | java.nio.file.DirectoryNotEmptyException concurrent) {
+                    // Another transaction has already installed the identical content-addressed directory.
+                } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                    throw new IOException("Artifact filesystem must support atomic directory installation", unsupported);
+                } catch (java.nio.file.FileSystemException concurrent) {
+                    // Windows may report AccessDenied rather than FileAlreadyExists for a directory race.
+                    if (!Files.isDirectory(target)) throw concurrent;
+                    PackageSnapshotFiles.verify(target, manifest);
                 }
-                Files.createDirectories(dest.getParent());
-                Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
             }
+            PackageSnapshotFiles.verify(target, manifest);
             makeReadOnly(target);
         } catch (ApiException e) {
             throw e;
@@ -73,16 +79,21 @@ public class ReleaseArtifactStore {
             throw new ApiException("TASK_ARTIFACT_STORE_FAILED",
                     org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR,
                     "Failed to store artifact", null);
+        } finally {
+            if (staging != null) {
+                try {
+                    PackageSnapshotFiles.deleteTemporary(staging);
+                } catch (IOException e) {
+                    log.warn("Could not clean temporary artifact snapshot", e);
+                }
+            }
         }
-        TaskArtifactEntity artifact = new TaskArtifactEntity(UUID.randomUUID(), manifest.packageDigest(),
-                target.toString(), toJson(manifest), manifest.totalBytes());
-        try {
-            return artifacts.saveAndFlush(artifact);
-        } catch (DataIntegrityViolationException e) {
-            // 并发导入同一 digest：唯一约束兜底，返回先提交的一行（blob 内容相同）
-            return artifacts.findByPackageDigest(manifest.packageDigest())
-                    .orElseThrow(() -> e);
-        }
+        // ON CONFLICT avoids poisoning the surrounding transaction when concurrent imports share a blob.
+        artifacts.registerIfAbsent(UUID.randomUUID(), manifest.packageDigest(), target.toString(),
+                toJson(manifest), manifest.totalBytes());
+        TaskArtifactEntity artifact = artifacts.findByPackageDigest(manifest.packageDigest()).orElseThrow();
+        PackageSnapshotFiles.verify(Path.of(artifact.getStorageUri()), manifest);
+        return artifact;
     }
 
     /** release 对应的只读快照目录；无 artifact（历史 release）时返回 null，由调用方回退。 */
@@ -90,10 +101,19 @@ public class ReleaseArtifactStore {
         if (release.getArtifactId() == null) {
             return null;
         }
-        return artifacts.findById(release.getArtifactId())
-                .map(a -> Path.of(a.getStorageUri()))
-                .filter(Files::isDirectory)
-                .orElse(null);
+        TaskArtifactEntity artifact = artifacts.findById(release.getArtifactId())
+                .orElseThrow(() -> new IllegalStateException("Registered release artifact is missing"));
+        Path snapshot = Path.of(artifact.getStorageUri());
+        if (!Files.isDirectory(snapshot)) {
+            throw new IllegalStateException("Registered release snapshot is missing");
+        }
+        try {
+            PackageSnapshotFiles.verify(snapshot, objectMapper.readValue(artifact.getManifestJson(),
+                    TaskPackageManifestBuilder.PackageManifest.class));
+        } catch (IOException e) {
+            throw new IllegalStateException("Registered release manifest is unreadable", e);
+        }
+        return snapshot;
     }
 
     private String toJson(TaskPackageManifestBuilder.PackageManifest manifest) {

@@ -95,7 +95,13 @@ public class TaskRuntimeService {
     /** Idempotent start: same user + Idempotency-Key replays the original instance. */
     @Transactional
     public TaskInstanceView start(String userId, UUID releaseId, String idempotencyKey) {
-        return doStart(userId, releaseId, idempotencyKey, true, true);
+        return doStart(userId, releaseId, idempotencyKey, true, true, "PERSONAL_PRACTICE");
+    }
+
+    /** Entry point for the permission-checked authoring service; preview never binds a teaching submission. */
+    @Transactional
+    public TaskInstanceView startAuthorPreview(String userId, UUID releaseId, String idempotencyKey) {
+        return doStart(userId, releaseId, idempotencyKey, false, false, "AUTHOR_PREVIEW");
     }
 
     /**
@@ -182,12 +188,15 @@ public class TaskRuntimeService {
     }
 
     private TaskInstanceView doStart(String userId, UUID releaseId, String idempotencyKey,
-                                     boolean requirePublished, boolean resumeExisting) {
+                                     boolean requirePublished, boolean resumeExisting, String usagePurpose) {
         // ADR-003：实例归属当前工作空间租户；异步 provision 从实例行恢复租户（§18.4）
         java.util.UUID tenantId = com.example.devsim.tenant.application.TenantContext.requireTenantId();
         if (idempotencyKey != null) {
             var replay = instances.findByTenantIdAndUserIdAndIdempotencyKey(tenantId, userId, idempotencyKey);
             if (replay.isPresent()) {
+                if (!releaseId.equals(replay.get().getReleaseId()) || !usagePurpose.equals(replay.get().getUsagePurpose())) {
+                    throw ApiException.conflict("IDEMPOTENCY_KEY_REUSED", "Start key belongs to a different release or usage purpose", Map.of());
+                }
                 return getView(replay.get().getId(), userId);
             }
         }
@@ -199,7 +208,7 @@ public class TaskRuntimeService {
         if (resumeExisting) {
             var active = instances.findFirstByTenantIdAndUserIdAndReleaseIdAndStatusInOrderByCreatedAtDesc(
                     tenantId, userId, releaseId, ACTIVE_STATUSES);
-            if (active.isPresent()) {
+            if (active.isPresent() && usagePurpose.equals(active.get().getUsagePurpose())) {
                 log.info("Reusing active instance {} for user {} on release {}",
                         active.get().getId(), userId, releaseId);
                 // ADR-002 D5：租约期内重连是诊断相关的生命周期事件
@@ -222,9 +231,11 @@ public class TaskRuntimeService {
         }
         TaskDefinition definition = catalog.loadDefinition(release);
 
-        TaskInstanceEntity instance = instances.save(new TaskInstanceEntity(
+        TaskInstanceEntity instance = new TaskInstanceEntity(
                 UUID.randomUUID(), tenantId, userId, releaseId,
-                TaskInstanceStatus.CREATED.name(), idempotencyKey));
+                TaskInstanceStatus.CREATED.name(), idempotencyKey);
+        instance.attachTeachingContext(usagePurpose, null, null);
+        instances.save(instance);
         for (StepDefinition step : definition.steps()) {
             steps.save(new StepInstanceEntity(
                     UUID.randomUUID(), tenantId, instance.getId(), step.id(), StepStatus.LOCKED.name()));
@@ -271,7 +282,7 @@ public class TaskRuntimeService {
                 definition.metadata().id(), definition.metadata().title(), definition.metadata().version(),
                 instance.getStatus(), sandboxStatus,
                 instance.getStartedAt(), instance.getCompletedAt(), instance.getExpiresAt(),
-                stepViews);
+                stepViews, instance.getUsagePurpose(), instance.getAssignmentId());
     }
 
     @Transactional
@@ -292,6 +303,9 @@ public class TaskRuntimeService {
     @Transactional
     public TaskInstanceView reset(UUID instanceId, String userId) {
         TaskInstanceEntity instance = loadOwned(instanceId, userId);
+        if (instance.getAssignmentId() != null) {
+            throw ApiException.conflict("ASSIGNMENT_RESET_REQUIRED", "Terminate this instance and restart from the assignment so attempt limits remain enforced", Map.of());
+        }
         UUID releaseId = instance.getReleaseId();
         // COMPLETED/EXPIRED 的实例仍持有沙箱资源，reset 必须先回收；只有已 TERMINATED 才跳过。
         if (TaskInstanceStatus.valueOf(instance.getStatus()) != TaskInstanceStatus.TERMINATED) {
@@ -299,7 +313,8 @@ public class TaskRuntimeService {
             sandboxCoordinator.destroy(instanceId);
         }
         // 实例已锁定该 release，重建豁免 PUBLISHED 校验（弃用任务的历史实例可重置但不可新建）
-        TaskInstanceView fresh = doStart(userId, releaseId, null, false, false);
+        TaskInstanceView fresh = doStart(userId, releaseId, null, false, false,
+                "AUTHOR_PREVIEW".equals(instance.getUsagePurpose()) ? "AUTHOR_PREVIEW" : "PERSONAL_PRACTICE");
         // ADR-002 D5：reset 事件落在旧实例时间线上（新实例另起一条时间线）
         activity.record(instance.getTenantId(), instanceId, userId, null, "sandbox.reset",
                 ActivityRecorder.SOURCE_LIFECYCLE, ActivityRecorder.TRUST_PLATFORM,
@@ -404,6 +419,11 @@ public class TaskRuntimeService {
                                    String taskKey, String taskTitle, String taskVersion,
                                    String status, String sandboxStatus,
                                    java.time.Instant startedAt, java.time.Instant completedAt,
-                                   java.time.Instant expiresAt, List<StepView> steps) {
+                                   java.time.Instant expiresAt, List<StepView> steps, String usagePurpose, UUID assignmentId) {
+        public TaskInstanceView(UUID instanceId, String userId, UUID releaseId, String taskKey, String taskTitle,
+                                String taskVersion, String status, String sandboxStatus, Instant startedAt,
+                                Instant completedAt, Instant expiresAt, List<StepView> steps) {
+            this(instanceId,userId,releaseId,taskKey,taskTitle,taskVersion,status,sandboxStatus,startedAt,completedAt,expiresAt,steps,"PERSONAL_PRACTICE",null);
+        }
     }
 }

@@ -1,0 +1,25 @@
+{
+  "specVersion": "devsim.verification/v1",
+  "authorSuite": "tests/author-suite.json",
+  "goals": [
+    {
+      "id": "file-state",
+      "title": "配置文件声明持久化",
+      "level": "STATE",
+      "required": true,
+      "checks": [
+        "config-file-aof"
+      ]
+    },
+    {
+      "id": "live-behavior",
+      "title": "运行时配置与健康检查通过",
+      "level": "BEHAVIOR",
+      "required": true,
+      "checks": [
+        "runtime-aof",
+        "redis-ping"
+      ]
+    }
+  ]
+}

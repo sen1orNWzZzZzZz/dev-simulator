@@ -22,6 +22,7 @@
         },
         "version": {
           "type": "string",
+          "maxLength": 32,
           "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
           "description": "SemVer; published versions are unique and cannot be overwritten."
         },

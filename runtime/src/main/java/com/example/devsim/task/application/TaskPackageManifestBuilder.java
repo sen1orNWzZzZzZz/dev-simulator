@@ -64,7 +64,8 @@ public class TaskPackageManifestBuilder {
         List<Entry> entries = new ArrayList<>();
         long totalBytes = 0;
         try (var stream = Files.walk(root)) {
-            List<Path> paths = stream.filter(p -> !p.equals(root)).sorted().toList();
+            List<Path> paths = stream.filter(p -> !p.equals(root)).limit(maxFiles * 4L + 1).toList();
+            if (paths.size() > maxFiles * 4L) throw limitExceeded("package contains too many filesystem entries");
             for (Path path : paths) {
                 if (Files.isDirectory(path)) {
                     continue;
@@ -89,7 +90,7 @@ public class TaskPackageManifestBuilder {
                 if (entries.size() >= maxFiles) {
                     throw limitExceeded("package exceeds " + maxFiles + " files");
                 }
-                entries.add(new Entry(toPosix(root.relativize(path)), size, sha256(real)));
+                entries.add(new Entry(toPosix(root.relativize(path)), size, sha256(real, maxFileBytes)));
             }
         } catch (ApiException e) {
             throw e;
@@ -101,7 +102,7 @@ public class TaskPackageManifestBuilder {
     }
 
     /** 规范化序列化后的全包 digest（路径/大小/内容哈希三元组的 SHA-256）。 */
-    static String digestOf(List<Entry> entries) {
+    public static String digestOf(List<Entry> entries) {
         MessageDigest md = newSha256();
         for (Entry e : entries) {
             md.update(e.path().getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -114,10 +115,20 @@ public class TaskPackageManifestBuilder {
         return HexFormat.of().formatHex(md.digest());
     }
 
-    static String sha256(Path file) throws IOException {
+    public static String sha256(Path file) throws IOException {
+        return sha256(file, DEFAULT_MAX_FILE_BYTES);
+    }
+
+    private static String sha256(Path file, long maxBytes) throws IOException {
         MessageDigest md = newSha256();
         try (InputStream in = Files.newInputStream(file)) {
-            md.update(in.readAllBytes());
+            byte[] buffer = new byte[64 * 1024];
+            long bytes = 0;
+            for (int count; (count = in.read(buffer)) != -1;) {
+                bytes += count;
+                if (bytes > maxBytes) throw limitExceeded("file grew beyond its byte limit while being hashed");
+                md.update(buffer, 0, count);
+            }
         }
         return HexFormat.of().formatHex(md.digest());
     }

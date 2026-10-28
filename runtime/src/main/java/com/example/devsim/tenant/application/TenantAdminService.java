@@ -68,6 +68,8 @@ public class TenantAdminService {
     /** 平台管理员创建企业/学校租户（§19-3：不允许用户自助申请）。 */
     @Transactional
     public TenantView createTenant(String code, String name, String type, HttpServletRequest request) {
+        permissions.require(PermissionService.PLATFORM_TENANT_MANAGE);
+        TenantContext creator = TenantContext.require();
         if (!TenantService.TYPE_ENTERPRISE.equals(type) && !TenantService.TYPE_EDUCATION.equals(type)) {
             throw ApiException.badRequest("TENANT_TYPE_INVALID",
                     "type must be ENTERPRISE or EDUCATION");
@@ -78,12 +80,18 @@ public class TenantAdminService {
         tenants.findByCode(code).ifPresent(t -> {
             throw ApiException.conflict("TENANT_CODE_TAKEN", "Tenant code already exists", Map.of());
         });
-        TenantEntity tenant = tenants.save(new TenantEntity(UUID.randomUUID(), code, name, type, null));
+        TenantEntity tenant = tenants.save(new TenantEntity(UUID.randomUUID(), code, name, type,
+                creator.userId()));
         for (String capability : defaultCapabilities(type)) {
             capabilities.save(new TenantCapabilityEntity(tenant.getId(), capability));
         }
+        // The creator must be able to enter and administer the new workspace immediately.
+        // Keep tenant, capabilities, membership and owner grant in the same transaction.
+        MembershipEntity owner = memberships.save(new MembershipEntity(UUID.randomUUID(),
+                tenant.getId(), creator.userId(), "EXTERNAL", TenantService.STATUS_ACTIVE));
+        tenantService.grantIfMissing(owner.getId(), "TENANT_OWNER", creator.userId());
         audit.record("TENANT_CREATE", "tenant", tenant.getId().toString(),
-                null, code + " (" + type + ")", null, request);
+                null, code + " (" + type + ") owner=" + creator.userId(), null, request);
         return toView(tenant);
     }
 

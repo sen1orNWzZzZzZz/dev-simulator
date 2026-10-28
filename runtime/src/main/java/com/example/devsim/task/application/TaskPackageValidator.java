@@ -43,7 +43,14 @@ public class TaskPackageValidator {
         } catch (IOException e) {
             return new ValidationReport(List.of(ValidationIssue.syntax(TASK_YAML, "Unreadable: " + e.getMessage())));
         }
-        return validateYaml(yaml);
+        ValidationReport report = validateYaml(yaml);
+        if (!report.isValid()) return report;
+        try {
+            var issues = com.example.devsim.verification.application.VerificationProtocol.validate(packageDir, loader.bind(loader.readTree(yaml)));
+            return new ValidationReport(issues);
+        } catch (IOException failure) {
+            return new ValidationReport(List.of(ValidationIssue.syntax(TASK_YAML, "Cannot bind validated task")));
+        }
     }
 
     public ValidationReport validateYaml(String yaml) {

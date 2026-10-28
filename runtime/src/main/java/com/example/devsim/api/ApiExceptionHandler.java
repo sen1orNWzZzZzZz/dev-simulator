@@ -77,6 +77,11 @@ public class ApiExceptionHandler {
                         "缺少必填参数 " + e.getParameterName(), null, request));
     }
 
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse.ApiError> invalidParameter(Exception error, HttpServletRequest request) {
+        return ResponseEntity.badRequest().body(ApiResponse.ApiError.of("BAD_REQUEST", "Invalid path or query parameter", null, request));
+    }
+
     /** DB 约束冲突（并发唯一键等）→ 409，不回传 SQL/约束名细节。 */
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse.ApiError> dataConflict(DataIntegrityViolationException e,

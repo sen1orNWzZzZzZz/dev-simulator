@@ -1,6 +1,7 @@
 package com.example.devsim.migration;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +17,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,6 +48,7 @@ class FlywayMigrationEpic0Test {
 
     private static final UUID TENANT_A = UUID.randomUUID();
     private static final UUID TENANT_B = UUID.randomUUID();
+    private static final AtomicInteger RELEASE_VERSIONS = new AtomicInteger();
     private static UUID STUDENT;  // app_user.id（submission.user_id 外键目标）
 
     private static void ensureTenantsAndUser(DataSource ds) throws Exception {
@@ -73,7 +76,7 @@ class FlywayMigrationEpic0Test {
     }
 
     @Test
-    void samePackageDigestAllowedAcrossTenantsButUniqueWithinOne(DataSource ds) throws Exception {
+    void samePackageDigestAllowedAcrossTenantsButUniqueWithinOne(@Autowired DataSource ds) throws Exception {
         ensureTenantsAndUser(ds);
         try (Connection c = ds.getConnection()) {
             UUID defId = UUID.randomUUID();
@@ -90,7 +93,7 @@ class FlywayMigrationEpic0Test {
     }
 
     @Test
-    void oneInstanceBindsOnlyOneSubmission(DataSource ds) throws Exception {
+    void oneInstanceBindsOnlyOneSubmission(@Autowired DataSource ds) throws Exception {
         ensureTenantsAndUser(ds);
         try (Connection c = ds.getConnection()) {
             UUID defId = UUID.randomUUID();
@@ -102,15 +105,16 @@ class FlywayMigrationEpic0Test {
             UUID assignmentId = insertAssignment(c, TENANT_A, offeringId, releaseId);
 
             insertSubmission(c, TENANT_A, assignmentId, STUDENT, instanceId);
-            // 第二个 submission 绑定同一实例 → 部分唯一索引拒绝（BE-001 不变量 7）
+            // Use a different assignment so the assignment/user key cannot mask the instance constraint.
+            UUID secondAssignment = insertAssignment(c, TENANT_A, offeringId, releaseId);
             assertThatThrownBy(() ->
-                    insertSubmission(c, TENANT_A, assignmentId, STUDENT, instanceId))
+                    insertSubmission(c, TENANT_A, secondAssignment, STUDENT, instanceId))
                     .hasMessageContaining("uk_submission_instance");
         }
     }
 
     @Test
-    void assignmentInvariantsEnforced(DataSource ds) throws Exception {
+    void assignmentInvariantsEnforced(@Autowired DataSource ds) throws Exception {
         ensureTenantsAndUser(ds);
         try (Connection c = ds.getConnection()) {
             UUID defId = UUID.randomUUID();
@@ -147,7 +151,7 @@ class FlywayMigrationEpic0Test {
      * release_id 只保留普通 FK（引用完整性），跨作用域可见性由服务层强制。
      */
     @Test
-    void assignmentCanBindPlatformReleaseAcrossTenants(DataSource ds) throws Exception {
+    void assignmentCanBindPlatformReleaseAcrossTenants(@Autowired DataSource ds) throws Exception {
         ensureTenantsAndUser(ds);
         try (Connection c = ds.getConnection()) {
             // 平台租户（V9 播种 code='platform'）
@@ -170,7 +174,7 @@ class FlywayMigrationEpic0Test {
     }
 
     @Test
-    void failedAttemptCountColumnDefaultsToZero(DataSource ds) throws Exception {
+    void failedAttemptCountColumnDefaultsToZero(@Autowired DataSource ds) throws Exception {
         ensureTenantsAndUser(ds);
         try (Connection c = ds.getConnection()) {
             UUID defId = UUID.randomUUID();
@@ -226,14 +230,16 @@ class FlywayMigrationEpic0Test {
         try (PreparedStatement ps = c.prepareStatement(
                 "insert into task_release (id, tenant_id, task_definition_id, version, api_version,"
                         + " digest, definition_json, status, package_digest, artifact_id)"
-                        + " values (?, ?, ?, '1.0.0', 'simulator.dev/v1alpha1', ?, '{}'::jsonb,"
+                        + " values (?, ?, ?, ?, 'simulator.dev/v1alpha1', ?, '{}'::jsonb,"
                         + " 'DRAFT', ?, ?)")) {
             ps.setObject(1, id);
             ps.setObject(2, tenantId);
             ps.setObject(3, defId);
-            ps.setString(4, "legacy-" + id);
-            ps.setString(5, packageDigest);
-            ps.setObject(6, artifactId);
+            // Distinct versions ensure the digest test cannot fail on uk_task_release_version instead.
+            ps.setString(4, "1.0." + RELEASE_VERSIONS.incrementAndGet());
+            ps.setString(5, "legacy-" + id);
+            ps.setString(6, packageDigest);
+            ps.setObject(7, artifactId);
             ps.executeUpdate();
         }
         return id;
@@ -296,7 +302,7 @@ class FlywayMigrationEpic0Test {
                 + (availableAt == null ? "null" : "'" + availableAt + "'::timestamptz") + ", "
                 + (dueAt == null ? "null" : "'" + dueAt + "'::timestamptz") + ", "
                 + (lateUntil == null ? "null" : "'" + lateUntil + "'::timestamptz")
-                + ", 'OPEN')";
+                + ", 'PUBLISHED')";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setObject(1, id);
             ps.setObject(2, tenantId);
