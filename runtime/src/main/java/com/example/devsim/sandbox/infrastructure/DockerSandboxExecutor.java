@@ -69,16 +69,26 @@ public class DockerSandboxExecutor implements SandboxExecutor {
                 public void onComplete() {
                     done.countDown();
                 }
+
+                @Override
+                public void onError(Throwable error) {
+                    done.countDown();
+                }
             };
 
             docker.execStartCmd(execId).withDetach(false).withTty(false).exec(callback);
-            boolean finished = done.await(seconds + 10, TimeUnit.SECONDS);
+            boolean finished;
+            try {
+                finished = done.await(seconds + 10, TimeUnit.SECONDS);
+            } finally {
+                callback.close();
+            }
             if (!finished) {
                 throw new SandboxException("exec did not finish within deadline");
             }
 
             Long exitCode = docker.inspectExecCmd(execId).exec().getExitCodeLong();
-            boolean truncated = stdout instanceof BoundedStream b && b.truncated();
+            boolean truncated = ((BoundedStream) stdout).truncated() || ((BoundedStream) stderr).truncated();
             return new ExecResult(
                     exitCode == null ? -1 : exitCode.intValue(),
                     stdout.toString(StandardCharsets.UTF_8),

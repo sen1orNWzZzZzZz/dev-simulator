@@ -50,7 +50,7 @@ public class DockerDesktopSandboxProvider implements SandboxProvider {
 
     @Override
     public SandboxHandle provision(ProvisionRequest req) throws SandboxProvisionException {
-        String id = shortId(req.taskInstanceId());
+        String id = resourceSuffix(req.taskInstanceId());
         String sandboxId = req.requestId();
         Map<String, String> labels = ResourceManifest.baseLabels(req.taskInstanceId(), sandboxId);
         String networkName = "devsim-net-" + id;
@@ -60,6 +60,7 @@ public class DockerDesktopSandboxProvider implements SandboxProvider {
 
         List<String> created = new ArrayList<>(); // compensation stack (reverse order)
         try {
+            java.nio.file.Path pythonPackage = PythonWorkspaceInstaller.packageRoot(req);
             docker.createNetworkCmd()
                     .withName(networkName)
                     .withInternal(req.networkPolicy() != null && req.networkPolicy().isolated())
@@ -95,19 +96,24 @@ public class DockerDesktopSandboxProvider implements SandboxProvider {
                 req.safeEnvironment().forEach((k, v) -> env.add(k + "=" + v));
             }
 
-            CreateContainerResponse container = docker.createContainerCmd(req.image())
+            if (pythonPackage != null) {
+                hostConfig.withCapAdd(new Capability[0]);
+            }
+            var create = docker.createContainerCmd(req.image())
                     .withName(workspaceContainer)
                     .withLabels(labels)
                     .withHostConfig(hostConfig)
                     .withWorkingDir(containerPath)
                     .withEnv(env)
                     .withCmd("sleep", "infinity")
-                    .withAttachStdin(false)
-                    .exec();
+                    .withAttachStdin(false);
+            if (pythonPackage != null) create.withUser("10001:10001");
+            CreateContainerResponse container = create.exec();
             created.add("container:" + workspaceContainer);
 
             docker.startContainerCmd(container.getId()).exec();
-            injectStarterTemplate(workspaceContainer, req, containerPath);
+            if (pythonPackage != null) PythonWorkspaceInstaller.install(docker, workspaceContainer, pythonPackage);
+            else injectStarterTemplate(workspaceContainer, req, containerPath);
 
             ResourceManifest manifest = new ResourceManifest(
                     networkName,
@@ -224,7 +230,7 @@ public class DockerDesktopSandboxProvider implements SandboxProvider {
         log.info("Sandbox destroyed: {}", handle.sandboxId());
     }
 
-    static String shortId(String taskInstanceId) {
-        return taskInstanceId.replace("-", "").substring(0, Math.min(12, taskInstanceId.replace("-", "").length()));
+    static String resourceSuffix(String taskInstanceId) {
+        return taskInstanceId.replace("-", "");
     }
 }
