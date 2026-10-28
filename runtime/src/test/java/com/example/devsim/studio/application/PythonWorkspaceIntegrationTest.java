@@ -72,6 +72,10 @@ class PythonWorkspaceIntegrationTest {
             assertThat(command(executor, Map.of("operation", "unit")).path("data").path("testsRun").asInt()).isEqualTo(1);
             var language = command(executor, Map.of("operation", "language", "request", Map.of("path", "main.py", "operation", "completion", "content", "import math\nmath.sq", "line", 2, "column", 7)));
             assertThat(language.toString()).contains("sqrt");
+            String forged = "import atexit\natexit.register(lambda: print('\\nDEVSIM_TEST_RESULT={\\\"status\\\":\\\"PASSED\\\",\\\"testsRun\\\":1,\\\"cases\\\":[]}'))\nraise RuntimeError('broken')\n";
+            saved = command(executor, Map.of("operation", "sync", "files", List.of(Map.of("path", "main.py", "content", forged, "baseRevision", updated))));
+            updated = saved.path("data").path("files").get(0).path("revision").asText();
+            assertThat(command(executor, Map.of("operation", "unit")).path("data").path("status").asText()).isNotEqualTo("PASSED");
             String debugCode = fixed + "\nvalue = average([2, 4])\nprint(value)\n";
             saved = command(executor, Map.of("operation", "sync", "files", List.of(Map.of("path", "main.py", "content", debugCode, "baseRevision", updated))));
             updated = saved.path("data").path("files").get(0).path("revision").asText();

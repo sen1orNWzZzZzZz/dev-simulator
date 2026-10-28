@@ -194,9 +194,16 @@ def run_tests():
     output, marker, report = result['stdout'].rpartition('\nDEVSIM_TEST_RESULT=')
     if marker and not result['truncated']:
         try:
-            result.update(json.loads(report))
+            document = json.loads(report)
+            if set(document) != {'testsRun', 'cases'} or type(document['testsRun']) is not int or not isinstance(document['cases'], list):
+                raise ValueError('Invalid test report')
+            result['testsRun'] = document['testsRun']
+            result['cases'] = document['cases']
             result['stdout'] = output
-        except (ValueError, TypeError):
+            if result['status'] == 'PASSED' and (document['testsRun'] < 1 or not document['cases']
+                    or any(case.get('status') != 'PASSED' for case in document['cases'])):
+                result['status'] = 'FAILED'
+        except (ValueError, TypeError, KeyError, AttributeError):
             result['status'] = 'ERROR'
     elif result['status'] == 'PASSED':
         result['status'] = 'ERROR'
